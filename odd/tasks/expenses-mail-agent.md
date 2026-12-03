@@ -22,7 +22,7 @@ an ordered report (Markdown + CSV) that a future dashboard will consume.
 - T4 S2,S5 — route: worker — done — commit: 1b11f3c
 - T5 S3,S4,S5 — route: worker — done — commit: 1ec865b
 - T9 S6 — route: worker — done — commit: 4fd19e7 — `serve` web subcommand (stdlib-only HTML view of transactions.csv)
-- T10 S7 — route: worker — sender filters: internal/agent filter file (filters.json exclude/include senders), `senders` command (per-sender counts from store), filters applied in fetch (skip download) and analyze (skip LLM), help/README docs [commit: pending]
+- T10 S7 — route: worker — done — commit: 83a46d5 — sender filters: internal/agent filter file (filters.json exclude/include senders), `senders` command (per-sender counts from store), filters applied in fetch (skip download) and analyze (skip LLM), help/README docs
 
 ## Log
 
