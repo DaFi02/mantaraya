@@ -6,6 +6,7 @@ package agent
 import (
 	"strings"
 
+	"finance-agent/internal/filters"
 	"finance-agent/internal/store"
 )
 
@@ -58,6 +59,23 @@ func IsFinancial(msg store.Message) bool {
 		}
 	}
 	return false
+}
+
+// IsFinancialWithFilters applies the explicit sender filters to msg and falls
+// back to the IsFinancial keyword heuristic for unmatched senders. The reason
+// is "excluded", "included", "heuristic" or "no"; exclude wins over include
+// when both match.
+func IsFinancialWithFilters(msg store.Message, f filters.Filters) (bool, string) {
+	switch filters.Decision(f, msg.From) {
+	case filters.DecisionExclude:
+		return false, "excluded"
+	case filters.DecisionInclude:
+		return true, "included"
+	}
+	if IsFinancial(msg) {
+		return true, "heuristic"
+	}
+	return false, "no"
 }
 
 // normalize lower-cases s and folds common Spanish accents to ASCII so that

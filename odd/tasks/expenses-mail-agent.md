@@ -12,6 +12,7 @@ an ordered report (Markdown + CSV) that a future dashboard will consume.
 - S4: LLM backend confirmed as an OpenAI-compatible API ("tengo una api compatible con openai") — base URL + API key configurable via env/config; no vendor lock-in in the agent code.
 - S5: Deliverable confirmed as "hagamos un informe odernado para tener toda la data y luego hacer un dashboard bonito, sera el omcienzo de la APP" — an ordered, structured report (Markdown + CSV of transactions) is the output basis for a future dashboard. Dashboard UI is out of scope for this feature.
 - S6 (2026-12-03): "haz una web algo sencilla" — a simple web view of the existing data: Go stdlib-only HTTP server listing transactions from data/transactions.csv with basic totals. No external web frameworks.
+- S7 (2026-12-03): "ver que correos valen y que no y luego filtrar para que las siguientes corridas sean mucho mas rapidas sencillas y precisas" — sender-level parametrization: filters.json with exclude_senders/include_senders (substring match on From), a `senders` command listing stored senders with counts to inform the file, filters applied in fetch (skip download) and analyze (skip LLM) with order exclude > include > heuristic.
 
 ## Tasks
 
@@ -20,7 +21,8 @@ an ordered report (Markdown + CSV) that a future dashboard will consume.
 - T3 S2,S4 — route: worker — done — commit: 090b59d
 - T4 S2,S5 — route: worker — done — commit: 1b11f3c
 - T5 S3,S4,S5 — route: worker — done — commit: 1ec865b
-- T9 S6 — route: worker — `serve` web subcommand: stdlib-only HTTP server, reads data/transactions.csv, one HTML page with summary (income/expense totals per currency) + transactions table sorted by date desc; auto-refresh-safe handshake none; port from FINANCE_AGENT_WEB_ADDR default :8080 [commit: pending]
+- T9 S6 — route: worker — done — commit: 4fd19e7 — `serve` web subcommand (stdlib-only HTML view of transactions.csv)
+- T10 S7 — route: worker — sender filters: internal/agent filter file (filters.json exclude/include senders), `senders` command (per-sender counts from store), filters applied in fetch (skip download) and analyze (skip LLM), help/README docs [commit: pending]
 
 ## Log
 

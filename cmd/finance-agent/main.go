@@ -12,13 +12,16 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"text/tabwriter"
 	"time"
 
 	"github.com/joho/godotenv"
 
 	"finance-agent/internal/agent"
 	"finance-agent/internal/config"
+	"finance-agent/internal/filters"
 	"finance-agent/internal/gmail"
 	"finance-agent/internal/llm"
 	"finance-agent/internal/store"
@@ -34,12 +37,18 @@ Commands:
   auth     authorize Gmail via OAuth2 and save the token
   fetch    fetch recent banking/expense emails into the local store
            (-max-results N caps how many new messages are fetched, 0 = no limit)
+           Senders matched by exclude_senders in ./filters.json are not saved.
            Resumable and paced: messages already stored are skipped, requests
            are spaced out, and Gmail rate limits trigger an automatic backoff
            and retry instead of losing the partial run.
+  senders  list the stored senders with message counts and the filter decision
+           (excluded/included/heuristic/no), to choose the entries of the
+           optional ./filters.json
   analyze  classify the stored banking/expense emails with the
            OpenAI-compatible LLM and save data/transactions.csv
            (-limit N caps how many financial emails are analyzed, 0 = all)
+           Applies ./filters.json: exclude_senders never reach the LLM,
+           include_senders always do, everything else uses the keyword heuristic.
   report   write the ordered Markdown report from data/transactions.csv
   serve    serve a local HTML view of data/transactions.csv
            (-addr sets the listen address, default $FINANCE_AGENT_WEB_ADDR or :8080)
@@ -83,7 +92,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usageText)
 		return nil
-	case "auth", "fetch", "analyze", "report", "serve":
+	case "auth", "fetch", "analyze", "report", "serve", "senders":
 		return runCommand(cmd, args[1:], stdout, stderr)
 	}
 
@@ -152,6 +161,8 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) error {
 		return runFetch(cfg, maxResults, stdout, stderr)
 	case "analyze":
 		return runAnalyze(cfg, limit, stdout)
+	case "senders":
+		return runSenders(cfg, stdout)
 	case "report":
 		return runReport(cfg, stdout)
 	case "serve":
@@ -183,6 +194,10 @@ var fetchSleep = time.Sleep
 // fetch only asks Gmail for the missing messages.
 func runFetch(cfg config.Config, maxResults int64, stdout, stderr io.Writer) error {
 	ctx := context.Background()
+	flt, err := filters.Load(filters.DefaultPath)
+	if err != nil {
+		return fmt.Errorf("fetch: %w", err)
+	}
 	svc, err := gmailService(ctx, cfg.GmailCredentials, cfg.GmailToken)
 	if err != nil {
 		return fmt.Errorf("fetch: %w", err)
@@ -208,12 +223,28 @@ func runFetch(cfg config.Config, maxResults int64, stdout, stderr io.Writer) err
 	if err != nil {
 		return fmt.Errorf("fetch: %w", err)
 	}
-	if err := st.MergeMessages(messages); err != nil {
+
+	// Filter at merge time: Fetch keeps its pagination and quota behaviour and
+	// the excluded messages simply never enter the store.
+	kept := make([]store.Message, 0, len(messages))
+	filtered := 0
+	for _, msg := range messages {
+		if filters.Decision(flt, msg.From) == filters.DecisionExclude {
+			filtered++
+			continue
+		}
+		kept = append(kept, msg)
+	}
+	if err := st.MergeMessages(kept); err != nil {
 		return fmt.Errorf("fetch: %w", err)
 	}
 
-	fmt.Fprintf(stdout, "fetched %d new messages (%d skipped, %d errors)\n",
-		len(messages), stats.Skipped, stats.Errors)
+	fmt.Fprintf(stdout, "fetched %d new messages (%d skipped, %d errors",
+		len(kept), stats.Skipped, stats.Errors)
+	if filtered > 0 {
+		fmt.Fprintf(stdout, ", %d skipped by filters", filtered)
+	}
+	fmt.Fprintln(stdout, ")")
 	return nil
 }
 
@@ -236,10 +267,21 @@ func runAnalyze(cfg config.Config, limit int, stdout io.Writer) error {
 		return fmt.Errorf("analyze: %w", err)
 	}
 
+	flt, err := filters.Load(filters.DefaultPath)
+	if err != nil {
+		return fmt.Errorf("analyze: %w", err)
+	}
+
 	financial := make([]store.Message, 0, len(messages))
+	filtered := 0
 	for _, msg := range messages {
-		if agent.DefaultTopUpCriteria(msg) {
+		keep, reason := agent.IsFinancialWithFilters(msg, flt)
+		if keep {
 			financial = append(financial, msg)
+			continue
+		}
+		if reason == "excluded" {
+			filtered++
 		}
 	}
 	if limit > 0 && len(financial) > limit {
@@ -255,8 +297,96 @@ func runAnalyze(cfg config.Config, limit int, stdout io.Writer) error {
 	if err := saveTransactions(path, txs); err != nil {
 		return fmt.Errorf("analyze: %w", err)
 	}
-	printSummary(stdout, len(messages), len(financial), txs, path)
+	printSummary(stdout, len(messages), len(financial), filtered, txs, path)
 	return nil
+}
+
+// runSenders lists the stored senders with their message count and the filter
+// decision, so the user can choose the substrings of filters.json.
+func runSenders(cfg config.Config, stdout io.Writer) error {
+	messagesPath := filepath.Join(cfg.DataDir, "messages.json")
+	if _, err := os.Stat(messagesPath); errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("senders: no messages in %s: run \"finance-agent fetch\" first", messagesPath)
+	} else if err != nil {
+		return fmt.Errorf("senders: %w", err)
+	}
+
+	flt, err := filters.Load(filters.DefaultPath)
+	if err != nil {
+		return fmt.Errorf("senders: %w", err)
+	}
+	messages, err := store.New(cfg.DataDir).LoadMessages()
+	if err != nil {
+		return fmt.Errorf("senders: %w", err)
+	}
+
+	printSenders(stdout, aggregateSenders(messages, flt))
+	return nil
+}
+
+// senderStat is one aggregated sender of the senders command.
+type senderStat struct {
+	address  string
+	count    int
+	decision string
+}
+
+// senderDecisionRank orders the filter outcomes so an aggregated sender keeps
+// the strongest one: only one excluded message makes the sender excluded.
+var senderDecisionRank = map[string]int{
+	"no": 0, "heuristic": 1, "included": 2, "excluded": 3,
+}
+
+// aggregateSenders groups messages by the address part of their From header.
+func aggregateSenders(messages []store.Message, flt filters.Filters) []senderStat {
+	byAddress := make(map[string]*senderStat, len(messages))
+	for _, msg := range messages {
+		address := senderAddress(msg.From)
+		stat, ok := byAddress[address]
+		if !ok {
+			stat = &senderStat{address: address}
+			byAddress[address] = stat
+		}
+		stat.count++
+		_, reason := agent.IsFinancialWithFilters(msg, flt)
+		if senderDecisionRank[reason] > senderDecisionRank[stat.decision] {
+			stat.decision = reason
+		}
+	}
+
+	stats := make([]senderStat, 0, len(byAddress))
+	for _, stat := range byAddress {
+		stats = append(stats, *stat)
+	}
+	sort.Slice(stats, func(i, j int) bool {
+		if stats[i].count != stats[j].count {
+			return stats[i].count > stats[j].count
+		}
+		return stats[i].address < stats[j].address
+	})
+	return stats
+}
+
+// senderAddress extracts the address part of a From header and lower-cases it.
+func senderAddress(from string) string {
+	from = strings.TrimSpace(from)
+	if start := strings.LastIndex(from, "<"); start >= 0 {
+		if end := strings.Index(from[start:], ">"); end > 0 {
+			from = strings.TrimSpace(from[start+1 : start+end])
+		}
+	}
+	return strings.ToLower(from)
+}
+
+// printSenders writes the senders table with the filters.json hint.
+func printSenders(w io.Writer, stats []senderStat) {
+	fmt.Fprintln(w, "Stored senders - edit filters.json with substrings of the senders you want to include or exclude:")
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "COUNT\tDECISION\tSENDER")
+	for _, stat := range stats {
+		fmt.Fprintf(tw, "%d\t%s\t%s\n", stat.count, stat.decision, stat.address)
+	}
+	tw.Flush()
 }
 
 // runReport reads the classified transactions, prints the Markdown report to
@@ -367,7 +497,7 @@ func saveTransactions(path string, txs []agent.Transaction) (err error) {
 }
 
 // printSummary reports the analyzed counts and the income/expense totals.
-func printSummary(w io.Writer, total, analyzed int, txs []agent.Transaction, path string) {
+func printSummary(w io.Writer, total, analyzed, filtered int, txs []agent.Transaction, path string) {
 	var incomeCount, expenseCount, unknownCount int
 	var incomeSum, expenseSum int64
 	for _, tx := range txs {
@@ -383,7 +513,11 @@ func printSummary(w io.Writer, total, analyzed int, txs []agent.Transaction, pat
 		}
 	}
 
-	fmt.Fprintf(w, "analyzed %d of %d emails\n", analyzed, total)
+	if filtered > 0 {
+		fmt.Fprintf(w, "analyzed %d of %d emails (%d skipped by filters)\n", analyzed, total, filtered)
+	} else {
+		fmt.Fprintf(w, "analyzed %d of %d emails\n", analyzed, total)
+	}
 	fmt.Fprintf(w, "income: %d transactions, sum %d cents\n", incomeCount, incomeSum)
 	fmt.Fprintf(w, "expense: %d transactions, sum %d cents\n", expenseCount, expenseSum)
 	fmt.Fprintf(w, "unknown: %d transactions\n", unknownCount)

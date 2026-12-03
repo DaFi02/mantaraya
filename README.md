@@ -8,10 +8,10 @@ dashboard can consume: `data/transactions.csv` (one stable CSV row per
 transaction) and `data/report.md`, an ordered Markdown report grouped by
 month, category and source.
 
-The tool is a small Go CLI with five subcommands: `auth`, `fetch`, `analyze`,
-`report` and `serve`. Everything it keeps on disk lives under the data
-directory; nothing is uploaded anywhere except the email text sent to the LLM
-endpoint you configure.
+The tool is a small Go CLI with six subcommands: `auth`, `fetch`, `senders`,
+`analyze`, `report` and `serve`. Everything it keeps on disk lives under the
+data directory; nothing is uploaded anywhere except the email text sent to the
+LLM endpoint you configure.
 
 ## Requirements
 
@@ -200,6 +200,66 @@ a single line, `No transactions registered.`
 Any subcommand accepts `-h` for its own flags, and `finance-agent help` prints
 the full usage text with the environment variable list.
 
+## Sender filters (filters.json)
+
+`filters.json` is optional. When it sits in the working directory you run the
+CLI from, it makes `fetch` and `analyze` faster and more precise by naming whole
+senders instead of relying on the keyword heuristic. Without the file every
+stored email keeps the current banking/payment keyword behaviour.
+
+```json
+{
+  "exclude_senders": ["newsletter", "github.com", "promociones@tienda"],
+  "include_senders": ["notificaciones@yape.pe", "alertas@bcp.com.pe"]
+}
+```
+
+Both lists hold case-insensitive substrings of the `From` header (a full sender
+address or any part of it); spaces around an entry are trimmed. For each email
+the precedence is:
+
+1. `exclude_senders` - the email is dropped. Exclude wins when a sender matches
+   both lists.
+2. `include_senders` - the email is kept and sent to the LLM even when the
+   keyword heuristic would skip it.
+3. keyword heuristic - the existing Yape/Plin/bank keyword match on sender and
+   subject.
+
+An entry that trims to an empty string is ignored, so it cannot exclude every
+sender. A malformed `filters.json` stops the command with an error naming the
+file instead of being silently ignored.
+
+Run `senders` to see the stored senders, how many emails each one sent, and the
+decision the current filters make (`excluded`, `included`, `heuristic` or `no`):
+
+```text
+Stored senders - edit filters.json with substrings of the senders you want to include or exclude:
+COUNT  DECISION   SENDER
+12     heuristic  notificaciones@yape.pe
+8      excluded   notifications@github.com
+3      no         newsletter@example.com
+```
+
+`senders` reads the local store, so run `fetch` at least once first.
+
+`fetch` applies the filters at merge time: an excluded message is downloaded
+but not saved, so it never enters `data/messages.json`. Because skipped messages
+are not stored, a later fetch asks Gmail for them again and filters them again;
+that is the cost of leaving the fetch pagination and resume logic unchanged.
+The summary reports the filtered count:
+
+```text
+fetched 23 new messages (114 skipped, 0 errors, 8 skipped by filters)
+```
+
+`analyze` drops excluded stored emails before any LLM call and extends the
+summary with the same count, while `include_senders` forces an otherwise
+non-financial sender into the LLM batch:
+
+```text
+analyzed 41 of 55 emails (8 skipped by filters)
+```
+
 ## Running the web view
 
 `serve` starts a local, read-only HTML page built from `data/transactions.csv`:
@@ -228,7 +288,8 @@ Email contents - sender, subject, date and body text - are sent to the LLM
 endpoint set in `FINANCE_AGENT_LLM_BASE_URL` so the model can extract
 transactions. Choose an endpoint you trust to process that data, and note that
 whatever that provider logs is outside this tool's control. Only the emails
-that pass the banking/payment keyword filter are sent, not the whole mailbox.
+that pass `filters.json` (when present) and the banking/payment keyword filter
+are sent, not the whole mailbox; `exclude_senders` emails are not saved either.
 
 Gmail access is read-only (`gmail.readonly`) in the browser flow: the app cannot
 send, label or delete email. A flat credentials file requests no scopes at all

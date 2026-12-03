@@ -3,6 +3,7 @@ package agent
 import (
 	"testing"
 
+	"finance-agent/internal/filters"
 	"finance-agent/internal/store"
 )
 
@@ -89,5 +90,71 @@ func TestTopUpCriteriaFuncIsInjectable(t *testing.T) {
 	}
 	if !DefaultTopUpCriteria(store.Message{From: "notificaciones@yape.pe"}) {
 		t.Fatalf("DefaultTopUpCriteria did not apply IsFinancial")
+	}
+}
+
+func TestIsFinancialWithFilters(t *testing.T) {
+	tests := []struct {
+		name       string
+		msg        store.Message
+		filters    filters.Filters
+		wantOK     bool
+		wantReason string
+	}{
+		{
+			name:       "included non-heuristic sender passes to the LLM",
+			msg:        store.Message{From: "notifications@github.com", Subject: "New issue assigned to you"},
+			filters:    filters.Filters{IncludeSenders: []string{"github.com"}},
+			wantOK:     true,
+			wantReason: "included",
+		},
+		{
+			name:       "included heuristic sender is still included",
+			msg:        store.Message{From: "notificaciones@yape.pe", Subject: "Yape: pagaste S/ 25.00"},
+			filters:    filters.Filters{IncludeSenders: []string{"yape.pe"}},
+			wantOK:     true,
+			wantReason: "included",
+		},
+		{
+			name:       "excluded heuristic sender is dropped",
+			msg:        store.Message{From: "notificaciones@yape.pe", Subject: "Yape: pagaste S/ 25.00"},
+			filters:    filters.Filters{ExcludeSenders: []string{"yape.pe"}},
+			wantOK:     false,
+			wantReason: "excluded",
+		},
+		{
+			name: "exclude wins over include",
+			msg:  store.Message{From: "notificaciones@yape.pe", Subject: "Yape: pagaste S/ 25.00"},
+			filters: filters.Filters{
+				ExcludeSenders: []string{"yape.pe"},
+				IncludeSenders: []string{"yape.pe"},
+			},
+			wantOK:     false,
+			wantReason: "excluded",
+		},
+		{
+			name:       "unmatched heuristic sender falls to heuristic",
+			msg:        store.Message{From: "alertas@bcp.com.pe", Subject: "Consumo con tu tarjeta"},
+			filters:    filters.Filters{},
+			wantOK:     true,
+			wantReason: "heuristic",
+		},
+		{
+			name:       "unmatched non-financial sender is not financial",
+			msg:        store.Message{From: "notifications@github.com", Subject: "New issue assigned to you"},
+			filters:    filters.Filters{},
+			wantOK:     false,
+			wantReason: "no",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotOK, gotReason := IsFinancialWithFilters(tt.msg, tt.filters)
+			if gotOK != tt.wantOK || gotReason != tt.wantReason {
+				t.Fatalf("IsFinancialWithFilters(%q, %#v) = (%v, %q), want (%v, %q)",
+					tt.msg.From, tt.filters, gotOK, gotReason, tt.wantOK, tt.wantReason)
+			}
+		})
 	}
 }
