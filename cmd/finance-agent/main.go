@@ -496,9 +496,11 @@ func saveTransactions(path string, txs []agent.Transaction) (err error) {
 	return nil
 }
 
-// printSummary reports the analyzed counts and the income/expense totals.
+// printSummary reports the analyzed counts and the income/expense totals. Rows
+// of direction none are counted separately because they are not money
+// movements, and the line only appears when there is at least one.
 func printSummary(w io.Writer, total, analyzed, filtered int, txs []agent.Transaction, path string) {
-	var incomeCount, expenseCount, unknownCount int
+	var incomeCount, expenseCount, unknownCount, notTransactionCount int
 	var incomeSum, expenseSum int64
 	for _, tx := range txs {
 		switch tx.Direction {
@@ -508,6 +510,8 @@ func printSummary(w io.Writer, total, analyzed, filtered int, txs []agent.Transa
 		case agent.DirectionExpense:
 			expenseCount++
 			expenseSum += tx.AmountCents
+		case agent.DirectionNone:
+			notTransactionCount++
 		default:
 			unknownCount++
 		}
@@ -521,5 +525,8 @@ func printSummary(w io.Writer, total, analyzed, filtered int, txs []agent.Transa
 	fmt.Fprintf(w, "income: %d transactions, sum %d cents\n", incomeCount, incomeSum)
 	fmt.Fprintf(w, "expense: %d transactions, sum %d cents\n", expenseCount, expenseSum)
 	fmt.Fprintf(w, "unknown: %d transactions\n", unknownCount)
+	if notTransactionCount > 0 {
+		fmt.Fprintf(w, "not transactions: %d emails\n", notTransactionCount)
+	}
 	fmt.Fprintf(w, "saved %d transactions to %s\n", len(txs), path)
 }

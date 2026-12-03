@@ -344,3 +344,71 @@ func TestReadCSVCSVShape(t *testing.T) {
 		t.Fatalf("ReadCSV() = %+v, want %+v", got, txs)
 	}
 }
+
+// TestRenderMarkdownExcludesNoneFromTotals covers the "not a transaction"
+// direction: those rows are listed for auditability but never contribute to
+// the income or expense counts and totals, whatever their confidence, and they
+// are not low-confidence review items either.
+func TestRenderMarkdownExcludesNoneFromTotals(t *testing.T) {
+	txs := []Transaction{
+		{
+			ID:           "tx-e",
+			EmailDate:    time.Date(2024, 5, 20, 10, 0, 0, 0, time.UTC),
+			Direction:    DirectionExpense,
+			AmountCents:  2500,
+			Currency:     "PEN",
+			Counterparty: "Juan Perez",
+			Category:     "transfer",
+			Source:       "yape",
+			Confidence:   0.9,
+		},
+		{
+			ID:          "tx-i",
+			EmailDate:   time.Date(2024, 5, 10, 8, 0, 0, 0, time.UTC),
+			Direction:   DirectionIncome,
+			AmountCents: 150000,
+			Currency:    "PEN",
+			Category:    "salary",
+			Source:      "bank",
+			Confidence:  0.9,
+		},
+		{
+			ID:          "tx-none-high",
+			EmailDate:   time.Date(2024, 5, 12, 9, 0, 0, 0, time.UTC),
+			Direction:   "none",
+			AmountCents: 5000,
+			Currency:    "PEN",
+			Category:    "other",
+			Source:      "bank",
+			Confidence:  0.99,
+		},
+		{
+			ID:          "tx-none-low",
+			EmailDate:   time.Date(2024, 5, 13, 9, 0, 0, 0, time.UTC),
+			Direction:   "none",
+			AmountCents: 900,
+			Currency:    "PEN",
+			Category:    "other",
+			Source:      "other",
+			Confidence:  0.3,
+		},
+	}
+
+	out := renderFixture(t, txs)
+	summary := between(t, out, "| Resumen | Valor |", "\n\n")
+	for _, want := range []string{
+		"| Ingresos | 1 |",
+		"| Total ingresos | S/ 1500.00 |",
+		"| Gastos | 1 |",
+		"| Total gastos | S/ 25.00 |",
+		"| Sin clasificar | 0 |",
+		"| Baja confianza (revisar) | 0 |",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("summary =\n%s\nwant it to contain %q", summary, want)
+		}
+	}
+	if strings.Contains(summary, "S/ 50.00") || strings.Contains(summary, "S/ 9.00") {
+		t.Fatalf("summary =\n%s\nwant the not-a-transaction amounts kept out of the totals", summary)
+	}
+}

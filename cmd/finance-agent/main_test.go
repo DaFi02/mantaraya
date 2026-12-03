@@ -38,22 +38,58 @@ func fakeLLMServer(t *testing.T, calls *int32, content string) *httptest.Server 
 			t.Errorf("request path = %q, want /chat/completions", r.URL.Path)
 		}
 		atomic.AddInt32(calls, 1)
-		resp := map[string]any{
-			"id":    "chatcmpl-1",
-			"model": "test-model",
-			"choices": []map[string]any{{
-				"index":         0,
-				"message":       map[string]string{"role": "assistant", "content": content},
-				"finish_reason": "stop",
-			}},
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(resp); err != nil {
-			t.Errorf("encode fake response: %v", err)
-		}
+		writeChatCompletion(t, w, content)
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// fakeLLMServerReply serves an OpenAI-compatible chat-completions endpoint
+// whose answer depends on the conversation it receives, so a single analyze
+// run can mix transaction and not-a-transaction verdicts.
+func fakeLLMServerReply(t *testing.T, calls *int32, reply func(prompt string) string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			t.Errorf("request path = %q, want /chat/completions", r.URL.Path)
+		}
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode fake request: %v", err)
+		}
+		atomic.AddInt32(calls, 1)
+		var prompt strings.Builder
+		for _, msg := range req.Messages {
+			prompt.WriteString(msg.Content)
+			prompt.WriteString("\n")
+		}
+		writeChatCompletion(t, w, reply(prompt.String()))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// writeChatCompletion answers one chat-completions request with content.
+func writeChatCompletion(t *testing.T, w http.ResponseWriter, content string) {
+	t.Helper()
+	resp := map[string]any{
+		"id":    "chatcmpl-1",
+		"model": "test-model",
+		"choices": []map[string]any{{
+			"index":         0,
+			"message":       map[string]string{"role": "assistant", "content": content},
+			"finish_reason": "stop",
+		}},
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(resp); err != nil {
+		t.Errorf("encode fake response: %v", err)
+	}
 }
 
 func financialMessages() []store.Message {
@@ -185,6 +221,103 @@ func TestAnalyzeWritesTransactionsCSV(t *testing.T) {
 	}
 	if !strings.Contains(out, path) {
 		t.Fatalf("stdout = %q, want it to name %s", out, path)
+	}
+}
+
+// TestAnalyzeReportsNotTransactions covers the not-a-transaction verdict end
+// to end: the row stays in the CSV for auditability, the summary names it, and
+// the report keeps its amount out of the income and expense totals whatever its
+// confidence.
+func TestAnalyzeReportsNotTransactions(t *testing.T) {
+	dataDir := t.TempDir()
+	setBaseEnv(t, dataDir)
+
+	messages := []store.Message{
+		{
+			ID:       "18f0a1",
+			ThreadID: "18f0a1",
+			From:     "notificaciones@yape.pe",
+			Subject:  "Yapeaste S/ 120.00 a Maria Torres",
+			Date:     time.Date(2024, 5, 1, 10, 30, 0, 0, time.UTC),
+			BodyText: "Yapeaste S/ 120.00 a Maria Torres.",
+		},
+		{
+			ID:       "18f0b2",
+			ThreadID: "18f0b2",
+			From:     "promos@yape.pe",
+			Subject:  "Yape: Promos de la semana",
+			Date:     time.Date(2024, 5, 2, 8, 0, 0, 0, time.UTC),
+			BodyText: "Aprovecha descuentos en tus marcas favoritas.",
+		},
+	}
+	if err := store.New(dataDir).SaveMessages(messages); err != nil {
+		t.Fatalf("SaveMessages() error = %v", err)
+	}
+
+	var calls int32
+	srv := fakeLLMServerReply(t, &calls, func(prompt string) string {
+		if strings.Contains(prompt, "Promos de la semana") {
+			return `{"direction":"none","amount_cents":990,"currency":"PEN","counterparty":"","category":"other","source":"other","confidence":0.95}`
+		}
+		return `{"direction":"expense","amount_cents":12000,"currency":"PEN","counterparty":"Maria Torres","category":"transfer","source":"yape","confidence":0.95}`
+	})
+	t.Setenv("FINANCE_AGENT_LLM_BASE_URL", srv.URL)
+	t.Setenv("FINANCE_AGENT_LLM_MODEL", "test-model")
+
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"analyze"}, &stdout, &stderr); err != nil {
+		t.Fatalf("run(analyze) error = %v, stderr = %q", err, stderr.String())
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Fatalf("LLM calls = %d, want 2", got)
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		"analyzed 2 of 2 emails",
+		"expense: 1 transactions, sum 12000 cents",
+		"unknown: 0 transactions",
+		"not transactions: 1 emails",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("stdout = %q, want it to contain %q", out, want)
+		}
+	}
+
+	path := filepath.Join(dataDir, "transactions.csv")
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	defer f.Close()
+	records, err := csv.NewReader(f).ReadAll()
+	if err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	if len(records) != 3 {
+		t.Fatalf("%s has %d records, want header + 2 rows", path, len(records))
+	}
+	if records[2][0] != "tx-18f0b2" || records[2][4] != "none" || records[2][5] != "990" {
+		t.Fatalf("promo row = %v, want the not-a-transaction row kept for auditability", records[2])
+	}
+
+	var reportOut, reportErr bytes.Buffer
+	if err := run([]string{"report"}, &reportOut, &reportErr); err != nil {
+		t.Fatalf("run(report) error = %v, stderr = %q", err, reportErr.String())
+	}
+	report := reportOut.String()
+	for _, want := range []string{
+		"| Ingresos | 0 |",
+		"| Gastos | 1 |",
+		"| Total gastos | S/ 120.00 |",
+		"| Sin clasificar | 0 |",
+	} {
+		if !strings.Contains(report, want) {
+			t.Fatalf("report =\n%s\nwant it to contain %q", report, want)
+		}
+	}
+	summary := report[:strings.Index(report, "## 2024-05")]
+	if strings.Contains(summary, "S/ 9.90") {
+		t.Fatalf("report summary =\n%s\nwant the not-a-transaction amount kept out of the totals", summary)
 	}
 }
 

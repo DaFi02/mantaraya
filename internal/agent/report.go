@@ -51,13 +51,17 @@ func renderReport(txs []Transaction, now time.Time) string {
 
 // writeSummary renders the summary table. Every transaction is counted by
 // direction, but only amounts at or above lowConfidenceThreshold contribute
-// to the totals; the rest are shown as a review count.
+// to the totals; the rest are shown as a review count. Rows of direction none
+// are not money movements, so they appear in no count and no total at all.
 func writeSummary(b *strings.Builder, txs []Transaction) {
 	counts := map[string]int{}
 	totals := map[string]map[string]int64{}
 	lowConfidence := 0
 	for _, tx := range txs {
 		direction := normalizeDirection(tx.Direction)
+		if direction == DirectionNone {
+			continue
+		}
 		counts[direction]++
 		if tx.Confidence < lowConfidenceThreshold {
 			lowConfidence++

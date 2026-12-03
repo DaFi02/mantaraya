@@ -18,6 +18,9 @@ const (
 	DirectionIncome = "income"
 	// DirectionExpense is money going out.
 	DirectionExpense = "expense"
+	// DirectionNone marks an email that is not a money movement at all:
+	// promotional, informative or a settings/threshold alert.
+	DirectionNone = "none"
 	// DirectionUnknown is used when the model could not classify the email.
 	DirectionUnknown = "unknown"
 )
@@ -48,7 +51,8 @@ type Transaction struct {
 	EmailSubject string
 	// EmailDate is the date of the source message.
 	EmailDate time.Time
-	// Direction is one of DirectionIncome, DirectionExpense or DirectionUnknown.
+	// Direction is one of DirectionIncome, DirectionExpense, DirectionNone or
+	// DirectionUnknown.
 	Direction string
 	// AmountCents is the amount in minor units; 0 when unknown.
 	AmountCents int64
@@ -80,13 +84,22 @@ type extraction struct {
 const systemPrompt = `You extract personal finance transactions from Peruvian banking and payment notification emails (Yape, Plin, banks).
 Respond ONLY with a JSON object, no markdown fences, no extra text.
 The JSON object has exactly these keys:
-  "direction": "income", "expense" or "unknown"
+  "direction": "income", "expense", "none" or "unknown"
   "amount_cents": integer amount in cents without currency symbol, 0 when unknown
   "currency": ISO code such as "PEN" or "USD", "PEN" when unknown
   "counterparty": name of the other party, "" when unknown
   "category": one of "transfer", "food", "transport", "utilities", "salary", "other"
   "source": one of "yape", "plin", "bank", "other"
-  "confidence": number between 0 and 1`
+  "confidence": number between 0 and 1
+
+Only report a transaction when the user's own money moved. If the email is promotional, informative, or a settings/threshold alert with no money movement of the user, respond direction "none" with amount_cents 0 and confidence between 0.85 and 0.99. Never invent an amount the email does not state, and use "unknown" only when you cannot tell whether money moved.
+
+Peruvian format examples, one exact JSON object each:
+- "Yapeaste S/ 120.00 a Maria Torres" -> {"direction":"expense","amount_cents":12000,"currency":"PEN","counterparty":"Maria Torres","category":"transfer","source":"yape","confidence":0.95}
+- "Recibiste S/ 80.50 de Juan" -> {"direction":"income","amount_cents":8050,"currency":"PEN","counterparty":"Juan","category":"transfer","source":"yape","confidence":0.95}
+- "PAGASTE S/ 50.00 A PLIN - COMERCIAL XYZ" -> {"direction":"expense","amount_cents":5000,"currency":"PEN","counterparty":"COMERCIAL XYZ","category":"other","source":"plin","confidence":0.9}
+- "COBRASTE S/ 1500.00 de Interbank" -> {"direction":"income","amount_cents":150000,"currency":"PEN","counterparty":"Interbank","category":"transfer","source":"bank","confidence":0.9}
+- A debit or credit alert from a bank without an amount, a card marketing email or a "cambios en monto de yapeo" settings alert -> {"direction":"none","amount_cents":0,"currency":"PEN","counterparty":"","category":"other","source":"bank","confidence":0.95}`
 
 // Analyze classifies messages one by one, in order, with one LLM call each.
 //
@@ -159,7 +172,7 @@ func userPrompt(msg store.Message) string {
 	if len(body) > maxBodyChars {
 		body = body[:maxBodyChars]
 	}
-	return fmt.Sprintf("From: %s\nSubject: %s\nDate: %s\n\nBody:\n%s\n\nReturn the JSON object now.",
+	return fmt.Sprintf("From: %s\nSubject: %s\nDate: %s\n\nBody:\n%s\n\nIf this email shows no money movement of the user (promotional, informative, or a settings/threshold alert), answer with direction \"none\" and amount_cents 0.\nReturn the JSON object now.",
 		msg.From, msg.Subject, msg.Date.Format(time.RFC3339), body)
 }
 
@@ -208,6 +221,8 @@ func normalizeDirection(raw string) string {
 		return DirectionIncome
 	case DirectionExpense:
 		return DirectionExpense
+	case DirectionNone:
+		return DirectionNone
 	}
 	return DirectionUnknown
 }

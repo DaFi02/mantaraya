@@ -257,3 +257,99 @@ func TestAnalyzeRequiresClient(t *testing.T) {
 		t.Fatalf("Analyze(nil client) error = nil, want non-nil")
 	}
 }
+
+// TestAnalyzeKeepsNoneDirection covers the "not a transaction" verdict: when
+// the model answers that the email shows no money movement, the stored
+// direction keeps that answer instead of degrading it to unknown.
+func TestAnalyzeKeepsNoneDirection(t *testing.T) {
+	client := &fakeClient{responses: []fakeResponse{{
+		content: `{"direction":"none","amount_cents":0,"currency":"PEN","counterparty":"","category":"other","source":"other","confidence":0.95}`,
+	}}}
+	msg := testMessage("p1", "promos@yape.pe", "Yape: Promos de la semana")
+
+	got, err := Analyze(context.Background(), client, []store.Message{msg})
+	if err != nil {
+		t.Fatalf("Analyze() error = %v, want nil", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("Analyze() returned %d transactions, want 1", len(got))
+	}
+	if got[0].Direction != "none" {
+		t.Fatalf("Transaction.Direction = %q, want %q", got[0].Direction, "none")
+	}
+	if got[0].AmountCents != 0 {
+		t.Fatalf("Transaction.AmountCents = %d, want 0", got[0].AmountCents)
+	}
+	if got[0].Confidence != 0.95 {
+		t.Fatalf("Transaction.Confidence = %v, want 0.95", got[0].Confidence)
+	}
+}
+
+// TestAnalyzeYapeasteExample checks the extraction of the canonical Yape
+// outgoing format: "Yapeaste S/ 120.00 a Maria Torres".
+func TestAnalyzeYapeasteExample(t *testing.T) {
+	client := &fakeClient{responses: []fakeResponse{{
+		content: `{"direction":"expense","amount_cents":12000,"currency":"PEN","counterparty":"Maria Torres","category":"transfer","source":"yape","confidence":0.95}`,
+	}}}
+	msg := testMessage("y1", "notificaciones@yape.pe", "Yapeaste S/ 120.00 a Maria Torres")
+
+	got, err := Analyze(context.Background(), client, []store.Message{msg})
+	if err != nil {
+		t.Fatalf("Analyze() error = %v, want nil", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("Analyze() returned %d transactions, want 1", len(got))
+	}
+	tx := got[0]
+	if tx.Direction != "expense" || tx.AmountCents != 12000 || tx.Source != "yape" || tx.Currency != "PEN" || tx.Counterparty != "Maria Torres" {
+		t.Fatalf("transaction = %#v, want expense 12000 PEN cents to Maria Torres via yape", tx)
+	}
+}
+
+// TestAnalyzePromptDocumentsNoneAndPeruvianFormats pins the request text: the
+// system message must carry the not-a-transaction rule and the Peruvian
+// format examples, and the user message must repeat the not-a-transaction
+// reminder.
+func TestAnalyzePromptDocumentsNoneAndPeruvianFormats(t *testing.T) {
+	client := &fakeClient{responses: []fakeResponse{{
+		content: `{"direction":"none","amount_cents":0,"currency":"PEN","category":"other","source":"other","confidence":0.9}`,
+	}}}
+
+	if _, err := Analyze(context.Background(), client, []store.Message{testMessage("m1", "alertas@interbank.pe", "Cambios en monto de yapeo alto")}); err != nil {
+		t.Fatalf("Analyze() error = %v, want nil", err)
+	}
+	if len(client.requests) != 1 {
+		t.Fatalf("client received %d requests, want 1", len(client.requests))
+	}
+
+	var system, user string
+	for _, m := range client.requests[0].Messages {
+		switch m.Role {
+		case "system":
+			system = m.Content
+		case "user":
+			user = m.Content
+		}
+	}
+	for _, want := range []string{
+		`"none"`,
+		"promotional",
+		"informative",
+		"settings/threshold alert",
+		"confidence between 0.85 and 0.99",
+		"Yapeaste S/ 120.00 a Maria Torres",
+		"Recibiste S/ 80.50 de Juan",
+		"PAGASTE S/ 50.00 A PLIN",
+		"COBRASTE",
+		"Interbank",
+		"debit or credit alert",
+		"no markdown fences",
+	} {
+		if !strings.Contains(system, want) {
+			t.Fatalf("system prompt =\n%s\nwant it to contain %q", system, want)
+		}
+	}
+	if !strings.Contains(user, `direction "none"`) {
+		t.Fatalf("user prompt =\n%s\nwant the not-a-transaction reminder", user)
+	}
+}

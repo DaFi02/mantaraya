@@ -322,3 +322,61 @@ func TestServerRealListener(t *testing.T) {
 		}
 	}
 }
+
+// TestHandlerExcludesNoneFromTotals covers the "not a transaction" direction
+// in the CSV: the row is listed, but its amount never reaches the income or
+// expense cards, whatever its confidence.
+func TestHandlerExcludesNoneFromTotals(t *testing.T) {
+	txs := append(testTransactions(), agent.Transaction{
+		ID:           "tx-none",
+		EmailFrom:    "promos@yape.pe",
+		EmailSubject: "Yape: Promos de la semana",
+		EmailDate:    time.Date(2024, 5, 3, 9, 0, 0, 0, time.UTC),
+		Direction:    "none",
+		AmountCents:  5000,
+		Currency:     "PEN",
+		Category:     "other",
+		Source:       "yape",
+		Confidence:   0.99,
+	})
+	dir := t.TempDir()
+	writeTransactions(t, dir, txs)
+
+	code, body := serve(t, dir)
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", code, http.StatusOK)
+	}
+	cards := between(t, body, `<section class="cards">`, "</section>")
+	for _, want := range []string{
+		`(?s)<span class="label">Income</span>\s*<span class="value">1</span>`,
+		`(?s)<span class="label">Expense</span>\s*<span class="value">1</span>`,
+		"<li>S/ 1500.00</li>",
+		"<li>S/ 25.00</li>",
+	} {
+		if !regexp.MustCompile(want).MatchString(cards) {
+			t.Fatalf("cards =\n%s\nwant %q", cards, want)
+		}
+	}
+	if strings.Contains(cards, "S/ 50.00") {
+		t.Fatalf("cards =\n%s\nwant the not-a-transaction amount kept out of the totals", cards)
+	}
+	if !strings.Contains(body, "Yape: Promos de la semana") {
+		t.Fatalf("body =\n%s\nwant the not-a-transaction row listed for auditability", body)
+	}
+}
+
+// between returns the slice of s from the first occurrence of start to the
+// first occurrence of end after it.
+func between(t *testing.T, s, start, end string) string {
+	t.Helper()
+	i := strings.Index(s, start)
+	if i < 0 {
+		t.Fatalf("page does not contain %q:\n%s", start, s)
+	}
+	rest := s[i+len(start):]
+	j := strings.Index(rest, end)
+	if j < 0 {
+		t.Fatalf("page does not contain %q after %q:\n%s", end, start, s)
+	}
+	return rest[:j]
+}
