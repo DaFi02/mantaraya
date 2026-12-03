@@ -8,10 +8,10 @@ dashboard can consume: `data/transactions.csv` (one stable CSV row per
 transaction) and `data/report.md`, an ordered Markdown report grouped by
 month, category and source.
 
-The tool is a small Go CLI with four subcommands: `auth`, `fetch`, `analyze`
-and `report`. Everything it keeps on disk lives under the data directory;
-nothing is uploaded anywhere except the email text sent to the LLM endpoint you
-configure.
+The tool is a small Go CLI with five subcommands: `auth`, `fetch`, `analyze`,
+`report` and `serve`. Everything it keeps on disk lives under the data
+directory; nothing is uploaded anywhere except the email text sent to the LLM
+endpoint you configure.
 
 ## Requirements
 
@@ -80,10 +80,11 @@ if present and exported variables win.
 | `FINANCE_AGENT_LLM_BASE_URL` | (none) | OpenAI-compatible API root, e.g. `https://api.example.com/v1`. Required by `analyze`. |
 | `FINANCE_AGENT_LLM_API_KEY` | (none) | Bearer token sent as `Authorization: Bearer ...`. Optional, so keyless local servers work. |
 | `FINANCE_AGENT_LLM_MODEL` | (none) | Chat model name, e.g. `gpt-4o-mini`. Required by `analyze`. |
+| `FINANCE_AGENT_WEB_ADDR` | `:8080` | Listen address of `serve`; the `-addr` flag overrides it. |
 
-`auth`, `fetch` and `report` never read the LLM settings, so they keep working
-while the API details are unset. `analyze` fails fast and names the missing
-variable.
+`auth`, `fetch`, `report` and `serve` never read the LLM settings, so they keep
+working while the API details are unset. `analyze` fails fast and names the
+missing variable.
 
 The default file names are ignored by git (`.gitignore` covers
 `data/`, `credentials.json` and `token.json`), but keep the token and the
@@ -198,6 +199,28 @@ a single line, `No transactions registered.`
 
 Any subcommand accepts `-h` for its own flags, and `finance-agent help` prints
 the full usage text with the environment variable list.
+
+## Running the web view
+
+`serve` starts a local, read-only HTML page built from `data/transactions.csv`:
+summary cards with the transaction count, the income and expense counts and
+totals per currency, and a table of every transaction sorted by date, newest
+first. It uses only the Go standard library, reads the CSV fresh on every
+request (rerun `analyze` and reload the page), and shows a friendly "No
+transactions yet - run analyze" page when there is no data instead of an error.
+
+```sh
+finance-agent serve
+```
+
+Then open <http://localhost:8080>. Pass `-addr` or set
+`FINANCE_AGENT_WEB_ADDR` to use another port:
+
+```sh
+FINANCE_AGENT_WEB_ADDR=:9000 finance-agent serve
+```
+
+Press Ctrl-C to stop it.
 
 ## Privacy
 

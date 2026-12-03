@@ -11,6 +11,7 @@ an ordered report (Markdown + CSV) that a future dashboard will consume.
 - S3: Email provider confirmed as Gmail ("Email provider: Gmail"). Auth via OAuth2 desktop flow; token stored locally and refresh-able.
 - S4: LLM backend confirmed as an OpenAI-compatible API ("tengo una api compatible con openai") — base URL + API key configurable via env/config; no vendor lock-in in the agent code.
 - S5: Deliverable confirmed as "hagamos un informe odernado para tener toda la data y luego hacer un dashboard bonito, sera el omcienzo de la APP" — an ordered, structured report (Markdown + CSV of transactions) is the output basis for a future dashboard. Dashboard UI is out of scope for this feature.
+- S6 (2026-12-03): "haz una web algo sencilla" — a simple web view of the existing data: Go stdlib-only HTTP server listing transactions from data/transactions.csv with basic totals. No external web frameworks.
 
 ## Tasks
 
@@ -19,6 +20,7 @@ an ordered report (Markdown + CSV) that a future dashboard will consume.
 - T3 S2,S4 — route: worker — done — commit: 090b59d
 - T4 S2,S5 — route: worker — done — commit: 1b11f3c
 - T5 S3,S4,S5 — route: worker — done — commit: 1ec865b
+- T9 S6 — route: worker — `serve` web subcommand: stdlib-only HTTP server, reads data/transactions.csv, one HTML page with summary (income/expense totals per currency) + transactions table sorted by date desc; auto-refresh-safe handshake none; port from FINANCE_AGENT_WEB_ADDR default :8080 [commit: pending]
 
 ## Log
 

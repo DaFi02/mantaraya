@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"finance-agent/internal/gmail"
 	"finance-agent/internal/llm"
 	"finance-agent/internal/store"
+	"finance-agent/internal/web"
 )
 
 const usageText = `finance-agent - Gmail expense tracker (Yape/Plin/bank mail -> LLM report)
@@ -39,6 +41,8 @@ Commands:
            OpenAI-compatible LLM and save data/transactions.csv
            (-limit N caps how many financial emails are analyzed, 0 = all)
   report   write the ordered Markdown report from data/transactions.csv
+  serve    serve a local HTML view of data/transactions.csv
+           (-addr sets the listen address, default $FINANCE_AGENT_WEB_ADDR or :8080)
 
 Environment:
   FINANCE_AGENT_DATA_DIR           data dir for the local JSON store (default ./data)
@@ -49,6 +53,7 @@ Environment:
   FINANCE_AGENT_LLM_BASE_URL       OpenAI-compatible API root, e.g. https://host/v1 (required by analyze)
   FINANCE_AGENT_LLM_API_KEY        bearer token for the LLM API
   FINANCE_AGENT_LLM_MODEL          model name for chat completions
+  FINANCE_AGENT_WEB_ADDR           listen address for serve (default :8080)
   .env in the current directory is loaded if present; exported env vars win.
 
 Run "finance-agent <command> -h" for command flags.
@@ -78,7 +83,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usageText)
 		return nil
-	case "auth", "fetch", "analyze", "report":
+	case "auth", "fetch", "analyze", "report", "serve":
 		return runCommand(cmd, args[1:], stdout, stderr)
 	}
 
@@ -114,11 +119,15 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) error {
 	}
 	var maxResults int64
 	var limit int
+	var addr string
 	if name == "fetch" {
 		fs.Int64Var(&maxResults, "max-results", 0, "maximum number of new messages to fetch, 0 = no limit")
 	}
 	if name == "analyze" {
 		fs.IntVar(&limit, "limit", 0, "maximum number of financial emails to analyze, 0 = all")
+	}
+	if name == "serve" {
+		fs.StringVar(&addr, "addr", defaultWebAddr(), "address to listen on for the web view")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -145,6 +154,8 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) error {
 		return runAnalyze(cfg, limit, stdout)
 	case "report":
 		return runReport(cfg, stdout)
+	case "serve":
+		return runServe(cfg, addr, stdout)
 	}
 
 	return fmt.Errorf("%s: not implemented yet", name)
@@ -275,6 +286,28 @@ func runReport(cfg config.Config, stdout io.Writer) error {
 	}
 	if _, err := stdout.Write(buf.Bytes()); err != nil {
 		return fmt.Errorf("report: %w", err)
+	}
+	return nil
+}
+
+// envWebAddr overrides the default listen address of the serve command.
+const envWebAddr = "FINANCE_AGENT_WEB_ADDR"
+
+// defaultWebAddr is the address serve listens on when -addr is not passed.
+func defaultWebAddr() string {
+	if addr := os.Getenv(envWebAddr); addr != "" {
+		return addr
+	}
+	return ":8080"
+}
+
+// runServe serves the HTML view of the classified transactions until the
+// server stops or the port cannot be bound.
+func runServe(cfg config.Config, addr string, stdout io.Writer) error {
+	handler := web.Handler(web.Deps{DataDir: cfg.DataDir})
+	fmt.Fprintf(stdout, "serving http://localhost%s (Ctrl-C to stop)\n", addr)
+	if err := http.ListenAndServe(addr, handler); err != nil {
+		return fmt.Errorf("serve: %w", err)
 	}
 	return nil
 }
