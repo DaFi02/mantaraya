@@ -158,3 +158,85 @@ func TestSaveMessagesEmptySlice(t *testing.T) {
 		t.Fatalf("LoadMessages() = %#v, want empty slice", got)
 	}
 }
+
+// TestIDs covers the resume helper: a missing file yields an empty set and a
+// saved store yields exactly the stored IDs.
+func TestIDs(t *testing.T) {
+	s := New(t.TempDir())
+
+	ids, err := s.IDs()
+	if err != nil {
+		t.Fatalf("IDs() error = %v, want nil for a missing file", err)
+	}
+	if len(ids) != 0 {
+		t.Fatalf("IDs() = %v, want an empty set", ids)
+	}
+
+	if err := s.SaveMessages(sampleMessages()); err != nil {
+		t.Fatalf("SaveMessages() error = %v, want nil", err)
+	}
+	ids, err = s.IDs()
+	if err != nil {
+		t.Fatalf("IDs() error = %v, want nil", err)
+	}
+	want := map[string]bool{"18f0a1": true, "18f0b2": true}
+	if !reflect.DeepEqual(ids, want) {
+		t.Fatalf("IDs() = %v, want %v", ids, want)
+	}
+}
+
+// TestMergeMessages covers the resume write: new messages are appended,
+// messages with a stored ID replace the stored entry, and everything else stays.
+func TestMergeMessages(t *testing.T) {
+	s := New(t.TempDir())
+	stored := sampleMessages()
+	if err := s.SaveMessages(stored); err != nil {
+		t.Fatalf("SaveMessages() error = %v, want nil", err)
+	}
+
+	replaced := stored[0]
+	replaced.BodyText = "Pagaste S/ 30.00 a Juan Perez."
+	added := Message{
+		ID:       "18f0c3",
+		ThreadID: "18f0c3",
+		From:     "notificaciones@plin.pe",
+		Subject:  "Plin: envio realizado",
+		Date:     time.Date(2024, 6, 3, 12, 0, 0, 0, time.UTC),
+		BodyText: "Enviaste S/ 10.00 a Maria.",
+	}
+
+	if err := s.MergeMessages([]Message{replaced, added}); err != nil {
+		t.Fatalf("MergeMessages() error = %v, want nil", err)
+	}
+
+	got, err := s.LoadMessages()
+	if err != nil {
+		t.Fatalf("LoadMessages() error = %v, want nil", err)
+	}
+	want := []Message{replaced, stored[1], added}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("LoadMessages() = %#v, want %#v", got, want)
+	}
+}
+
+// TestMergeMessagesKeepsStoredMessagesWhenNothingArrives covers a fetch that
+// found nothing new: the store keeps its content instead of being truncated.
+func TestMergeMessagesKeepsStoredMessagesWhenNothingArrives(t *testing.T) {
+	s := New(t.TempDir())
+	stored := sampleMessages()
+	if err := s.SaveMessages(stored); err != nil {
+		t.Fatalf("SaveMessages() error = %v, want nil", err)
+	}
+
+	if err := s.MergeMessages(nil); err != nil {
+		t.Fatalf("MergeMessages(nil) error = %v, want nil", err)
+	}
+
+	got, err := s.LoadMessages()
+	if err != nil {
+		t.Fatalf("LoadMessages() error = %v, want nil", err)
+	}
+	if !reflect.DeepEqual(got, stored) {
+		t.Fatalf("LoadMessages() = %#v, want the unchanged %#v", got, stored)
+	}
+}

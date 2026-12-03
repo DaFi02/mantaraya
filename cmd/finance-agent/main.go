@@ -31,7 +31,10 @@ Usage:
 Commands:
   auth     authorize Gmail via OAuth2 and save the token
   fetch    fetch recent banking/expense emails into the local store
-           (-max-results N caps how many messages are fetched, 0 = no limit)
+           (-max-results N caps how many new messages are fetched, 0 = no limit)
+           Resumable and paced: messages already stored are skipped, requests
+           are spaced out, and Gmail rate limits trigger an automatic backoff
+           and retry instead of losing the partial run.
   analyze  classify the stored banking/expense emails with the
            OpenAI-compatible LLM and save data/transactions.csv
            (-limit N caps how many financial emails are analyzed, 0 = all)
@@ -112,7 +115,7 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) error {
 	var maxResults int64
 	var limit int
 	if name == "fetch" {
-		fs.Int64Var(&maxResults, "max-results", 0, "maximum number of messages to fetch, 0 = no limit")
+		fs.Int64Var(&maxResults, "max-results", 0, "maximum number of new messages to fetch, 0 = no limit")
 	}
 	if name == "analyze" {
 		fs.IntVar(&limit, "limit", 0, "maximum number of financial emails to analyze, 0 = all")
@@ -137,7 +140,7 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) error {
 	case "auth":
 		return runAuth(cfg, stdout)
 	case "fetch":
-		return runFetch(cfg, maxResults, stdout)
+		return runFetch(cfg, maxResults, stdout, stderr)
 	case "analyze":
 		return runAnalyze(cfg, limit, stdout)
 	case "report":
@@ -156,25 +159,50 @@ func runAuth(cfg config.Config, stdout io.Writer) error {
 	return nil
 }
 
-// runFetch fetches messages from the configured lookback window and replaces
-// the stored ones.
-func runFetch(cfg config.Config, maxResults int64, stdout io.Writer) error {
+// gmailService builds the Gmail service used by fetch. Tests replace it with a
+// service backed by a fake server.
+var gmailService = gmail.Client
+
+// fetchSleep performs the fetch pacing and rate-limit backoff waits. Tests
+// replace it, so they do not wait for the real intervals.
+var fetchSleep = time.Sleep
+
+// runFetch fetches the messages of the configured lookback window that the
+// store does not have yet and merges them into it, so a repeated or interrupted
+// fetch only asks Gmail for the missing messages.
+func runFetch(cfg config.Config, maxResults int64, stdout, stderr io.Writer) error {
 	ctx := context.Background()
-	svc, err := gmail.Client(ctx, cfg.GmailCredentials, cfg.GmailToken)
+	svc, err := gmailService(ctx, cfg.GmailCredentials, cfg.GmailToken)
 	if err != nil {
 		return fmt.Errorf("fetch: %w", err)
 	}
 
+	st := store.New(cfg.DataDir)
+	known, err := st.IDs()
+	if err != nil {
+		return fmt.Errorf("fetch: %w", err)
+	}
+
+	var stats gmail.FetchStats
 	since := time.Now().AddDate(0, -cfg.Months, 0)
-	messages, err := gmail.Fetch(ctx, svc, since, maxResults)
+	messages, err := gmail.FetchWithOptions(ctx, svc, since, gmail.FetchOptions{
+		MaxResults: int(maxResults),
+		KnownIDs:   known,
+		Sleep:      fetchSleep,
+		Stats:      &stats,
+		Warnf: func(format string, args ...any) {
+			fmt.Fprintf(stderr, "fetch: %s\n", fmt.Sprintf(format, args...))
+		},
+	})
 	if err != nil {
 		return fmt.Errorf("fetch: %w", err)
 	}
-	if err := store.New(cfg.DataDir).SaveMessages(messages); err != nil {
+	if err := st.MergeMessages(messages); err != nil {
 		return fmt.Errorf("fetch: %w", err)
 	}
 
-	fmt.Fprintf(stdout, "fetched %d messages\n", len(messages))
+	fmt.Fprintf(stdout, "fetched %d new messages (%d skipped, %d errors)\n",
+		len(messages), stats.Skipped, stats.Errors)
 	return nil
 }
 

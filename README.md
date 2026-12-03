@@ -111,13 +111,24 @@ authenticated ok
 ```
 
 `fetch` asks Gmail for messages after the lookback window, keeps their
-headers and text bodies, and replaces `data/messages.json`:
+headers and text bodies, and merges them into `data/messages.json`:
 
 ```text
-fetched 137 messages
+fetched 23 new messages (114 skipped, 0 errors)
 ```
 
-Use `-max-results N` to cap the number of messages fetched during a first,
+The fetch is resumable and paced:
+
+- messages already in the store are skipped, so running `fetch` again only asks
+  Gmail for new mail and costs almost no quota;
+- message downloads are spaced about 600ms apart, which keeps even a large
+  first run inside Gmail's per-user quota;
+- a Gmail rate limit (`403` with `rateLimitExceeded`, or `429`) is retried
+  after 5s, 10s and 20s. A message that still fails is reported on stderr, the
+  rest of the window is fetched and stored anyway, and the summary counts it as
+  an error, so an interrupted or throttled run never loses what it already got.
+
+Use `-max-results N` to cap the number of new messages fetched during a first,
 cheap trial run (`0` means no limit):
 
 ```sh

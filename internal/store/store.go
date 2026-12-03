@@ -96,3 +96,46 @@ func (s *Store) LoadMessages() ([]Message, error) {
 	}
 	return messages, nil
 }
+
+// IDs returns the IDs of the stored messages as a set, so a fetch can skip the
+// messages it already has.
+func (s *Store) IDs() (map[string]bool, error) {
+	messages, err := s.LoadMessages()
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[string]bool, len(messages))
+	for _, msg := range messages {
+		ids[msg.ID] = true
+	}
+	return ids, nil
+}
+
+// MergeMessages adds incoming to the stored messages: a message whose ID is
+// already stored replaces the stored entry, any other message is appended, and
+// messages the store already had are kept. The result is saved with the same
+// atomic replace as SaveMessages, so a partially fetched run still keeps its
+// progress.
+func (s *Store) MergeMessages(incoming []Message) error {
+	stored, err := s.LoadMessages()
+	if err != nil {
+		return err
+	}
+
+	// position maps a message ID to its index in merged, so a stored entry is
+	// replaced in place and a new one appended once.
+	position := make(map[string]int, len(stored)+len(incoming))
+	for i, msg := range stored {
+		position[msg.ID] = i
+	}
+	merged := stored
+	for _, msg := range incoming {
+		if i, ok := position[msg.ID]; ok {
+			merged[i] = msg
+			continue
+		}
+		position[msg.ID] = len(merged)
+		merged = append(merged, msg)
+	}
+	return s.SaveMessages(merged)
+}

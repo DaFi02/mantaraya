@@ -33,6 +33,7 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 	gmailapi "google.golang.org/api/gmail/v1"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 
 	"finance-agent/internal/store"
@@ -368,13 +369,81 @@ func saveToken(tokenPath string, tok *oauth2.Token) error {
 // maxResults messages (0 means no limit). Header and body extraction mirrors
 // what the expense analysis needs.
 func Fetch(ctx context.Context, svc *gmailapi.Service, since time.Time, maxResults int64) ([]store.Message, error) {
+	return FetchWithOptions(ctx, svc, since, FetchOptions{MaxResults: int(maxResults)})
+}
+
+// defaultPause is the standard wait after each successful message get. A get
+// costs 5 quota units against Gmail's 6000 units per minute budget, so 600ms
+// spacing keeps a fetch at roughly 100 gets per minute, inside the limit.
+const defaultPause = 600 * time.Millisecond
+
+// rateLimitBackoff is the wait before each retry of a rate-limited message get.
+// Once the retries run out the message is skipped with a warning, so one
+// unlucky message does not throw away the messages already fetched.
+var rateLimitBackoff = []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}
+
+// FetchOptions tunes FetchWithOptions. Its zero value is the safe default: no
+// limit, the default pacing, no known IDs, real waits and no warnings.
+type FetchOptions struct {
+	// MaxResults caps how many new messages are fetched, 0 means no limit.
+	MaxResults int
+	// Pause is the wait after each successful message get. Zero or negative
+	// uses defaultPause.
+	Pause time.Duration
+	// KnownIDs holds the message IDs the store already contains. Those
+	// messages are skipped without a get request, which makes a repeated
+	// fetch cheap and keeps a partially fetched window resumable.
+	KnownIDs map[string]bool
+	// Sleep performs the pacing and backoff waits. Nil uses time.Sleep.
+	Sleep func(time.Duration)
+	// Warnf receives one message per skipped message. Nil disables warnings.
+	Warnf func(format string, args ...any)
+	// Stats, when non-nil, receives the counts of skipped and dropped messages.
+	Stats *FetchStats
+}
+
+// FetchStats reports what a fetch did with the messages it did not return.
+type FetchStats struct {
+	// Skipped counts the messages whose ID was already known.
+	Skipped int
+	// Errors counts the messages dropped after the rate-limit retries ran out.
+	Errors int
+}
+
+// FetchWithOptions returns the messages received since the given time that the
+// store does not have yet.
+//
+// Each message get is followed by a pause so a large window stays inside
+// Gmail's per-user quota. When Gmail rejects a get for exceeding the quota the
+// call is retried after 5s, 10s and 20s; if it still fails the message is
+// skipped with a warning and the remaining messages are fetched, so the run
+// keeps its partial progress. Every other error, including a non-rate-limit
+// 401/403, aborts the fetch as before.
+func FetchWithOptions(ctx context.Context, svc *gmailapi.Service, since time.Time, opts FetchOptions) ([]store.Message, error) {
+	sleep := opts.Sleep
+	if sleep == nil {
+		sleep = time.Sleep
+	}
+	pause := opts.Pause
+	if pause <= 0 {
+		pause = defaultPause
+	}
+	stats := opts.Stats
+	if stats == nil {
+		stats = &FetchStats{}
+	}
+	warn := opts.Warnf
+	if warn == nil {
+		warn = func(string, ...any) {}
+	}
+
 	query := fmt.Sprintf("after:%d", since.Unix())
 	messages := make([]store.Message, 0)
 	pageToken := ""
 	for {
 		pageSize := int64(maxPageSize)
-		if maxResults > 0 {
-			remaining := maxResults - int64(len(messages))
+		if opts.MaxResults > 0 {
+			remaining := int64(opts.MaxResults) - int64(len(messages))
 			if remaining <= 0 {
 				break
 			}
@@ -393,14 +462,24 @@ func Fetch(ctx context.Context, svc *gmailapi.Service, since time.Time, maxResul
 		}
 
 		for _, ref := range page.Messages {
-			if maxResults > 0 && int64(len(messages)) >= maxResults {
+			if opts.MaxResults > 0 && len(messages) >= opts.MaxResults {
 				break
 			}
-			msg, err := svc.Users.Messages.Get("me", ref.Id).Format("full").Context(ctx).Do()
+			if opts.KnownIDs[ref.Id] {
+				stats.Skipped++
+				continue
+			}
+			msg, err := getMessage(ctx, svc, ref.Id, sleep)
 			if err != nil {
-				return nil, fmt.Errorf("gmail: get message %s: %w", ref.Id, err)
+				if !isRateLimit(err) {
+					return nil, fmt.Errorf("gmail: get message %s: %w", ref.Id, err)
+				}
+				stats.Errors++
+				warn("skipping message %s after %d rate-limit retries: %v", ref.Id, len(rateLimitBackoff), err)
+				continue
 			}
 			messages = append(messages, toStoreMessage(msg))
+			sleep(pause)
 		}
 
 		pageToken = page.NextPageToken
@@ -409,6 +488,44 @@ func Fetch(ctx context.Context, svc *gmailapi.Service, since time.Time, maxResul
 		}
 	}
 	return messages, nil
+}
+
+// getMessage fetches one message, waiting out a rate-limit rejection with the
+// backoff and returning the last error once the retries run out. Any other
+// error is returned immediately, without a retry.
+func getMessage(ctx context.Context, svc *gmailapi.Service, id string, sleep func(time.Duration)) (*gmailapi.Message, error) {
+	for attempt := 0; ; attempt++ {
+		msg, err := svc.Users.Messages.Get("me", id).Format("full").Context(ctx).Do()
+		if err == nil {
+			return msg, nil
+		}
+		if !isRateLimit(err) || attempt >= len(rateLimitBackoff) {
+			return nil, err
+		}
+		sleep(rateLimitBackoff[attempt])
+	}
+}
+
+// isRateLimit reports whether err is Gmail rejecting a request for exceeding a
+// quota: HTTP 429, or a 403 whose reason names a rate limit. Other 401/403
+// responses, such as invalid credentials, must never be retried.
+func isRateLimit(err error) bool {
+	var apiErr *googleapi.Error
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	if apiErr.Code == http.StatusTooManyRequests {
+		return true
+	}
+	if apiErr.Code != http.StatusForbidden {
+		return false
+	}
+	for _, item := range apiErr.Errors {
+		if strings.Contains(strings.ToLower(item.Reason), "ratelimit") {
+			return true
+		}
+	}
+	return strings.Contains(strings.ToLower(apiErr.Body), "ratelimit")
 }
 
 // toStoreMessage extracts the fields finance-agent stores from an API message.
