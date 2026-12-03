@@ -3,13 +3,17 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"finance-agent/internal/config"
+	"finance-agent/internal/gmail"
+	"finance-agent/internal/store"
 )
 
 const usageText = `finance-agent - Gmail expense tracker (Yape/Plin/bank mail -> LLM report)
@@ -20,6 +24,7 @@ Usage:
 Commands:
   auth     authorize Gmail via OAuth2 and save the token
   fetch    fetch recent banking/expense emails into the local store
+           (-max-results N caps how many messages are fetched, 0 = no limit)
   analyze  classify stored emails with the OpenAI-compatible LLM
   report   write the Markdown + CSV report from classified transactions
 
@@ -56,19 +61,23 @@ func run(args []string, stdout, stderr io.Writer) error {
 		fmt.Fprint(stdout, usageText)
 		return nil
 	case "auth", "fetch", "analyze", "report":
-		return runCommand(cmd, args[1:], stderr)
+		return runCommand(cmd, args[1:], stdout, stderr)
 	}
 
 	fmt.Fprint(stderr, usageText)
 	return fmt.Errorf("unknown command %q", cmd)
 }
 
-func runCommand(name string, args []string, stderr io.Writer) error {
+func runCommand(name string, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, "usage: finance-agent %s [flags]\n", name)
 		fs.PrintDefaults()
+	}
+	var maxResults int64
+	if name == "fetch" {
+		fs.Int64Var(&maxResults, "max-results", 0, "maximum number of messages to fetch, 0 = no limit")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -81,9 +90,48 @@ func runCommand(name string, args []string, stderr io.Writer) error {
 	}
 
 	// Fail fast on bad environment settings before the command runs.
-	if _, err := config.LoadConfig(); err != nil {
+	cfg, err := config.LoadConfig()
+	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 
+	switch name {
+	case "auth":
+		return runAuth(cfg, stdout)
+	case "fetch":
+		return runFetch(cfg, maxResults, stdout)
+	}
+
 	return fmt.Errorf("%s: not implemented yet", name)
+}
+
+// runAuth runs the OAuth2 consent flow and stores the token for later commands.
+func runAuth(cfg config.Config, stdout io.Writer) error {
+	if err := gmail.Login(context.Background(), cfg.GmailCredentials, cfg.GmailToken); err != nil {
+		return fmt.Errorf("auth: %w", err)
+	}
+	fmt.Fprintln(stdout, "authenticated ok")
+	return nil
+}
+
+// runFetch fetches messages from the configured lookback window and replaces
+// the stored ones.
+func runFetch(cfg config.Config, maxResults int64, stdout io.Writer) error {
+	ctx := context.Background()
+	svc, err := gmail.Client(ctx, cfg.GmailCredentials, cfg.GmailToken)
+	if err != nil {
+		return fmt.Errorf("fetch: %w", err)
+	}
+
+	since := time.Now().AddDate(0, -cfg.Months, 0)
+	messages, err := gmail.Fetch(ctx, svc, since, maxResults)
+	if err != nil {
+		return fmt.Errorf("fetch: %w", err)
+	}
+	if err := store.New(cfg.DataDir).SaveMessages(messages); err != nil {
+		return fmt.Errorf("fetch: %w", err)
+	}
+
+	fmt.Fprintf(stdout, "fetched %d messages\n", len(messages))
+	return nil
 }
