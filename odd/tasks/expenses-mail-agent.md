@@ -18,7 +18,7 @@ an ordered report (Markdown + CSV) that a future dashboard will consume.
 - T2 S1,S3 — route: worker — done — commit: 8e11c10
 - T3 S2,S4 — route: worker — done — commit: 090b59d
 - T4 S2,S5 — route: worker — done — commit: 1b11f3c
-- T5 S3,S4,S5 — route: worker — done — commit: pin-below
+- T5 S3,S4,S5 — route: worker — done — commit: 1ec865b
 
 ## Log
 
