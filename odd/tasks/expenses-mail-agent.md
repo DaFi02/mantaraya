@@ -16,7 +16,7 @@ an ordered report (Markdown + CSV) that a future dashboard will consume.
 
 - T1 S3,S4 — route: worker — done — commit: 35a0c89 — Go module scaffold: config (paths, months window, llm base URL/model), env handling, CLI with subcommands (auth, fetch, analyze, report) [commit: pending]
 - T2 S1,S3 — route: worker — done — commit: 8e11c10
-- T3 S2,S4 — route: worker — Banking filter (Yape/Plin/Peruvian bank sender+subject heuristics) and LLM agent: OpenAI-compatible client, per-email classification to structured JSON (direction, amount, currency, counterparty, category, confidence) [commit: pending]
+- T3 S2,S4 — route: worker — done — commit: 090b59d
 - T4 S2,S5 — route: worker — Aggregation + report: transactions CSV and ordered Markdown report (totals by month, by category, by source Yape/Plin/banks) [commit: pending]
 - T5 S3,S4,S5 — route: worker — End-to-end wiring in CLI, README with setup steps (Google Cloud OAuth credentials + API key) and usage examples [commit: pending]
 

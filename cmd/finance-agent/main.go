@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -32,7 +33,7 @@ Commands:
   analyze  classify the stored banking/expense emails with the
            OpenAI-compatible LLM and save data/transactions.csv
            (-limit N caps how many financial emails are analyzed, 0 = all)
-  report   write the Markdown + CSV report from classified transactions
+  report   write the ordered Markdown report from data/transactions.csv
 
 Environment:
   FINANCE_AGENT_DATA_DIR           data dir for the local JSON store (default ./data)
@@ -112,6 +113,8 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) error {
 		return runFetch(cfg, maxResults, stdout)
 	case "analyze":
 		return runAnalyze(cfg, limit, stdout)
+	case "report":
+		return runReport(cfg, stdout)
 	}
 
 	return fmt.Errorf("%s: not implemented yet", name)
@@ -187,6 +190,70 @@ func runAnalyze(cfg config.Config, limit int, stdout io.Writer) error {
 		return fmt.Errorf("analyze: %w", err)
 	}
 	printSummary(stdout, len(messages), len(financial), txs, path)
+	return nil
+}
+
+// runReport reads the classified transactions, prints the Markdown report to
+// stdout and replaces data/report.md with the same content.
+func runReport(cfg config.Config, stdout io.Writer) error {
+	path := filepath.Join(cfg.DataDir, "transactions.csv")
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("report: no transactions data in %s: run \"finance-agent analyze\" first", path)
+	}
+	if err != nil {
+		return fmt.Errorf("report: %w", err)
+	}
+	defer f.Close()
+
+	txs, err := agent.ReadCSV(f)
+	if err != nil {
+		return fmt.Errorf("report: %w", err)
+	}
+
+	var buf bytes.Buffer
+	if err := agent.RenderMarkdown(txs, &buf); err != nil {
+		return fmt.Errorf("report: %w", err)
+	}
+	if err := writeFileAtomic(filepath.Join(cfg.DataDir, "report.md"), buf.Bytes()); err != nil {
+		return fmt.Errorf("report: %w", err)
+	}
+	if _, err := stdout.Write(buf.Bytes()); err != nil {
+		return fmt.Errorf("report: %w", err)
+	}
+	return nil
+}
+
+// writeFileAtomic replaces path with data using a temporary file in the same
+// directory, so readers never observe a partially written report.
+func writeFileAtomic(path string, data []byte) (err error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create data dir %s: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".report-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp file in %s: %w", dir, err)
+	}
+	tmpName := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			os.Remove(tmpName)
+		}
+	}()
+
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return fmt.Errorf("write temp file %s: %w", tmpName, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp file %s: %w", tmpName, err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("replace %s: %w", path, err)
+	}
+	committed = true
 	return nil
 }
 
