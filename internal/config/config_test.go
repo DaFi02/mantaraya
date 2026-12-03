@@ -1,0 +1,165 @@
+package config
+
+import "testing"
+
+// envKeys lists every environment variable LoadConfig reads, so each test
+// starts from a known state regardless of the developer's shell.
+var envKeys = []string{
+	"FINANCE_AGENT_DATA_DIR",
+	"FINANCE_AGENT_GMAIL_CREDENTIALS",
+	"FINANCE_AGENT_GMAIL_TOKEN",
+	"FINANCE_AGENT_MONTHS",
+	"FINANCE_AGENT_LLM_BASE_URL",
+	"FINANCE_AGENT_LLM_API_KEY",
+	"FINANCE_AGENT_LLM_MODEL",
+}
+
+func clearEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range envKeys {
+		t.Setenv(key, "")
+	}
+}
+
+func TestLoadConfigDefaults(t *testing.T) {
+	clearEnv(t)
+
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want nil", err)
+	}
+
+	if cfg.DataDir != "./data" {
+		t.Errorf("DataDir = %q, want %q", cfg.DataDir, "./data")
+	}
+	if cfg.GmailCredentials != "./credentials.json" {
+		t.Errorf("GmailCredentials = %q, want %q", cfg.GmailCredentials, "./credentials.json")
+	}
+	if cfg.GmailToken != "./token.json" {
+		t.Errorf("GmailToken = %q, want %q", cfg.GmailToken, "./token.json")
+	}
+	if cfg.Months != 2 {
+		t.Errorf("Months = %d, want 2", cfg.Months)
+	}
+	if cfg.LLMBaseURL != "" || cfg.LLMAPIKey != "" || cfg.LLMModel != "" {
+		t.Errorf("LLM fields = (%q, %q, %q), want all empty", cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Validate() error = %v, want nil", err)
+	}
+}
+
+func TestLoadConfigFromEnv(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("FINANCE_AGENT_DATA_DIR", "/tmp/finance-data")
+	t.Setenv("FINANCE_AGENT_GMAIL_CREDENTIALS", "/tmp/creds.json")
+	t.Setenv("FINANCE_AGENT_GMAIL_TOKEN", "/tmp/token.json")
+	t.Setenv("FINANCE_AGENT_MONTHS", "3")
+	t.Setenv("FINANCE_AGENT_LLM_BASE_URL", "https://llm.example.test/v1")
+	t.Setenv("FINANCE_AGENT_LLM_API_KEY", "secret-key")
+	t.Setenv("FINANCE_AGENT_LLM_MODEL", "gpt-4o-mini")
+
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want nil", err)
+	}
+
+	if cfg.DataDir != "/tmp/finance-data" {
+		t.Errorf("DataDir = %q, want %q", cfg.DataDir, "/tmp/finance-data")
+	}
+	if cfg.GmailCredentials != "/tmp/creds.json" {
+		t.Errorf("GmailCredentials = %q, want %q", cfg.GmailCredentials, "/tmp/creds.json")
+	}
+	if cfg.GmailToken != "/tmp/token.json" {
+		t.Errorf("GmailToken = %q, want %q", cfg.GmailToken, "/tmp/token.json")
+	}
+	if cfg.Months != 3 {
+		t.Errorf("Months = %d, want 3", cfg.Months)
+	}
+	if cfg.LLMBaseURL != "https://llm.example.test/v1" {
+		t.Errorf("LLMBaseURL = %q, want %q", cfg.LLMBaseURL, "https://llm.example.test/v1")
+	}
+	if cfg.LLMAPIKey != "secret-key" {
+		t.Errorf("LLMAPIKey = %q, want %q", cfg.LLMAPIKey, "secret-key")
+	}
+	if cfg.LLMModel != "gpt-4o-mini" {
+		t.Errorf("LLMModel = %q, want %q", cfg.LLMModel, "gpt-4o-mini")
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("Validate() error = %v, want nil", err)
+	}
+}
+
+func TestLoadConfigInvalidMonths(t *testing.T) {
+	for _, raw := range []string{"abc", "", "2.5", "0", "-1"} {
+		t.Run(raw, func(t *testing.T) {
+			clearEnv(t)
+			if raw != "" {
+				t.Setenv("FINANCE_AGENT_MONTHS", raw)
+			}
+
+			cfg, err := LoadConfig()
+			if raw == "" {
+				if err != nil {
+					t.Fatalf("LoadConfig() with unset months error = %v, want nil (default)", err)
+				}
+				if cfg.Months != 2 {
+					t.Fatalf("Months = %d, want default 2", cfg.Months)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("LoadConfig() with FINANCE_AGENT_MONTHS=%q error = nil, want non-nil", raw)
+			}
+		})
+	}
+}
+
+func TestConfigValidate(t *testing.T) {
+	tests := []struct {
+		name    string
+		cfg     Config
+		wantErr bool
+	}{
+		{
+			name: "valid",
+			cfg:  Config{DataDir: "./data", Months: 2},
+		},
+		{
+			name:    "empty data dir",
+			cfg:     Config{DataDir: "", Months: 2},
+			wantErr: true,
+		},
+		{
+			name:    "blank data dir",
+			cfg:     Config{DataDir: "   ", Months: 2},
+			wantErr: true,
+		},
+		{
+			name:    "zero months",
+			cfg:     Config{DataDir: "./data", Months: 0},
+			wantErr: true,
+		},
+		{
+			name:    "negative months",
+			cfg:     Config{DataDir: "./data", Months: -1},
+			wantErr: true,
+		},
+		{
+			name: "llm fields are optional for Validate",
+			cfg:  Config{DataDir: "./data", Months: 2},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.cfg.Validate()
+			if tt.wantErr && err == nil {
+				t.Fatalf("Validate() error = nil, want non-nil")
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("Validate() error = %v, want nil", err)
+			}
+		})
+	}
+}

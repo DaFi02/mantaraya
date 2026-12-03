@@ -1,0 +1,7 @@
+# Local data: fetched emails and OAuth2 secrets.
+data/
+credentials.json
+token.json
+
+# Built binary.
+/finance-agent
