@@ -40,8 +40,30 @@ Google Cloud client. It is free for personal use.
    `credentials.json` in the repository root (the default location), or point
    `FINANCE_AGENT_GMAIL_CREDENTIALS` at it.
 
-The only scope requested is `https://www.googleapis.com/auth/gmail.readonly`:
-the app can read mail and cannot modify, send or delete anything.
+The only scope requested by that flow is
+`https://www.googleapis.com/auth/gmail.readonly`: the app can read mail and
+cannot modify, send or delete anything.
+
+#### Alternate: a credentials file that already has a refresh token
+
+If you already have a refresh token (from an earlier `auth` run or another
+OAuth2 tool), skip the browser flow and write `credentials.json` yourself as a
+flat JSON object with these three root keys:
+
+```json
+{
+  "client_id": "...",
+  "client_secret": "...",
+  "refresh_token": "..."
+}
+```
+
+`auth` then only validates the file and prints `authenticated ok`: there is no
+consent screen, no network call and no `token.json`, because the refresh token
+is already in the file. `fetch` refreshes access tokens from it on demand. The
+refresh request carries no scope list, so the token keeps the scopes it was
+originally granted, which may be broader than `gmail.readonly` - keep the file
+private.
 
 ### 2. Environment variables
 
@@ -52,8 +74,8 @@ if present and exported variables win.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `FINANCE_AGENT_DATA_DIR` | `./data` | Directory for the local store, `transactions.csv` and `report.md`. |
-| `FINANCE_AGENT_GMAIL_CREDENTIALS` | `./credentials.json` | OAuth2 client JSON downloaded from Google Cloud (desktop app type). |
-| `FINANCE_AGENT_GMAIL_TOKEN` | `./token.json` | Cached OAuth2 token; written by `auth` with mode 0600 and refreshed automatically. |
+| `FINANCE_AGENT_GMAIL_CREDENTIALS` | `./credentials.json` | OAuth2 credentials: Google's downloaded desktop client JSON, or a flat `{client_id, client_secret, refresh_token}` JSON, which skips the browser login. |
+| `FINANCE_AGENT_GMAIL_TOKEN` | `./token.json` | Cached OAuth2 token of the browser flow; written by `auth` with mode 0600 and refreshed automatically. Not used by the flat credentials layout. |
 | `FINANCE_AGENT_MONTHS` | `2` | Lookback window, in months, for `fetch` (must be >= 1). |
 | `FINANCE_AGENT_LLM_BASE_URL` | (none) | OpenAI-compatible API root, e.g. `https://api.example.com/v1`. Required by `analyze`. |
 | `FINANCE_AGENT_LLM_API_KEY` | (none) | Bearer token sent as `Authorization: Bearer ...`. Optional, so keyless local servers work. |
@@ -69,8 +91,9 @@ client secret private anyway.
 
 ## Usage
 
-Run the four steps in order. The first one opens a browser (or prints a URL) for
-the consent screen; the rest are non-interactive.
+Run the four steps in order. The first one opens a browser (or prints a URL)
+for the consent screen unless the credentials file already carries a refresh
+token; the rest are non-interactive.
 
 ```sh
 go run ./cmd/finance-agent auth
@@ -80,7 +103,8 @@ go run ./cmd/finance-agent report
 ```
 
 `auth` starts a loopback listener, prints the consent URL to stderr and stores
-the token once you approve:
+the token once you approve. With a flat pre-authorized credentials file it
+validates the file instead - no browser, no token file - and still prints:
 
 ```text
 authenticated ok
@@ -172,9 +196,11 @@ transactions. Choose an endpoint you trust to process that data, and note that
 whatever that provider logs is outside this tool's control. Only the emails
 that pass the banking/payment keyword filter are sent, not the whole mailbox.
 
-Gmail access is read-only (`gmail.readonly`): the app cannot send, label or
-delete email. Locally, `data/messages.json` stores the fetched emails,
-`credentials.json` holds the OAuth client secret and `token.json` holds the
+Gmail access is read-only (`gmail.readonly`) in the browser flow: the app cannot
+send, label or delete email. A flat credentials file requests no scopes at all
+and keeps the scopes its token was granted. Locally, `data/messages.json` stores
+the fetched emails, `credentials.json` holds the OAuth client secret (and, in
+the flat layout, the refresh token) and `token.json` holds the browser flow's
 refresh token; all three stay on your machine and are ignored by git.
 
 ## Development

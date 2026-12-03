@@ -1,10 +1,14 @@
 // Package gmail connects to the user's Gmail account with OAuth2 and turns
 // messages into store.Message values.
 //
-// Authentication uses the OAuth2 "desktop" flow: the client secret JSON is the
-// one downloaded from a Google Cloud desktop client, the consent screen
-// redirects to a loopback listener, and the resulting token is cached on disk so
-// later commands only refresh it.
+// Authentication accepts two credentials file layouts. Google's downloaded
+// desktop client JSON wraps the client id and secret in an "installed" (or
+// "web") object and needs the OAuth2 "desktop" consent flow: the consent
+// screen redirects to a loopback listener and the resulting token is cached on
+// disk so later commands only refresh it. A flat pre-authorized file carries
+// client_id, client_secret and refresh_token as root keys, so it skips the
+// browser flow entirely and refreshes access tokens from the refresh token on
+// demand.
 package gmail
 
 import (
@@ -49,8 +53,21 @@ const tokenFileMode os.FileMode = 0o600
 // tokenPath. The consent URL is printed to stderr for the user to open; the
 // redirect target is a loopback listener, so the authorization code never
 // leaves the machine.
+//
+// A flat pre-authorized credentials file already carries the refresh token, so
+// for that layout Login only validates the file: no browser, no network call
+// and no token file.
 func Login(ctx context.Context, credentialsPath, tokenPath string) error {
-	cfg, err := loadOAuthConfig(credentialsPath)
+	data, shape, err := loadCredentials(credentialsPath)
+	if err != nil {
+		return err
+	}
+	if shape == shapeFlat {
+		_, _, _, err := loadFlatCredentials(credentialsPath, data)
+		return err
+	}
+
+	cfg, err := loadOAuthConfig(credentialsPath, data)
 	if err != nil {
 		return err
 	}
@@ -137,9 +154,19 @@ func randomState() (string, error) {
 
 // Auth returns an HTTP client authorized for the Gmail API. It reuses the
 // token cached at tokenPath, refreshing it when it expired, and runs Login when
-// no token has been stored yet.
+// no token has been stored yet. A flat pre-authorized credentials file skips the
+// cached token: the HTTP client refreshes its access token from the refresh
+// token whenever the Gmail API needs one.
 func Auth(ctx context.Context, credentialsPath, tokenPath string) (*http.Client, error) {
-	cfg, err := loadOAuthConfig(credentialsPath)
+	data, shape, err := loadCredentials(credentialsPath)
+	if err != nil {
+		return nil, err
+	}
+	if shape == shapeFlat {
+		return flatClient(ctx, credentialsPath, data)
+	}
+
+	cfg, err := loadOAuthConfig(credentialsPath, data)
 	if err != nil {
 		return nil, err
 	}
@@ -185,12 +212,90 @@ func Client(ctx context.Context, credentialsPath, tokenPath string) (*gmailapi.S
 	return svc, nil
 }
 
-// loadOAuthConfig reads the OAuth2 client secret JSON for a desktop app.
-func loadOAuthConfig(credentialsPath string) (*oauth2.Config, error) {
+// credentialsShape names the accepted credentials file layouts.
+type credentialsShape int
+
+const (
+	// shapeGoogle is Google's downloaded client JSON, which wraps the client id
+	// and secret in an "installed" (or "web") object.
+	shapeGoogle credentialsShape = iota
+	// shapeFlat is the pre-authorized layout: client_id, client_secret and
+	// refresh_token as root keys, with no wrapper.
+	shapeFlat
+)
+
+// googleCredentialsProbe reports only which wrapper key a credentials file
+// uses, so the layout is detected without decoding the secret values.
+type googleCredentialsProbe struct {
+	Installed json.RawMessage `json:"installed"`
+	Web       json.RawMessage `json:"web"`
+}
+
+// flatCredentials is the pre-authorized credentials layout.
+type flatCredentials struct {
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+	RefreshToken string `json:"refresh_token"`
+}
+
+// loadCredentials reads the credentials file and reports which layout it uses.
+// Both layouts share the same file name, so the caller needs the shape before
+// interpreting the content it gets back.
+func loadCredentials(credentialsPath string) ([]byte, credentialsShape, error) {
 	data, err := os.ReadFile(credentialsPath)
 	if err != nil {
-		return nil, fmt.Errorf("gmail: read credentials %s: %w", credentialsPath, err)
+		return nil, shapeGoogle, fmt.Errorf("gmail: read credentials %s: %w", credentialsPath, err)
 	}
+	var probe googleCredentialsProbe
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return nil, shapeGoogle, fmt.Errorf("gmail: parse credentials %s: %w", credentialsPath, err)
+	}
+	if len(probe.Installed) > 0 || len(probe.Web) > 0 {
+		return data, shapeGoogle, nil
+	}
+	return data, shapeFlat, nil
+}
+
+// loadFlatCredentials decodes and validates the pre-authorized layout in data,
+// the already-read content of credentialsPath. Google needs all three fields to
+// refresh an access token, so each of them must be present and non-empty.
+func loadFlatCredentials(credentialsPath string, data []byte) (clientID, clientSecret, refreshToken string, err error) {
+	var flat flatCredentials
+	if err := json.Unmarshal(data, &flat); err != nil {
+		return "", "", "", fmt.Errorf("gmail: parse credentials %s: %w", credentialsPath, err)
+	}
+	for _, field := range []struct{ name, value string }{
+		{"client_id", flat.ClientID},
+		{"client_secret", flat.ClientSecret},
+		{"refresh_token", flat.RefreshToken},
+	} {
+		if strings.TrimSpace(field.value) == "" {
+			return "", "", "", fmt.Errorf("gmail: credentials %s: %q is required", credentialsPath, field.name)
+		}
+	}
+	return flat.ClientID, flat.ClientSecret, flat.RefreshToken, nil
+}
+
+// flatClient builds an authorized HTTP client from a pre-authorized credentials
+// file. The config deliberately carries no scopes, so Google keeps the scopes
+// the refresh token was originally granted, which may be broader than Scope.
+// The token source refreshes on demand, at the first Gmail API call.
+func flatClient(ctx context.Context, credentialsPath string, data []byte) (*http.Client, error) {
+	clientID, clientSecret, refreshToken, err := loadFlatCredentials(credentialsPath, data)
+	if err != nil {
+		return nil, err
+	}
+	cfg := &oauth2.Config{
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+		Endpoint:     google.Endpoint,
+	}
+	return oauth2.NewClient(ctx, cfg.TokenSource(ctx, &oauth2.Token{RefreshToken: refreshToken})), nil
+}
+
+// loadOAuthConfig parses Google's downloaded desktop client JSON in data, the
+// already-read content of credentialsPath.
+func loadOAuthConfig(credentialsPath string, data []byte) (*oauth2.Config, error) {
 	cfg, err := google.ConfigFromJSON(data, Scope)
 	if err != nil {
 		return nil, fmt.Errorf("gmail: parse credentials %s: %w", credentialsPath, err)

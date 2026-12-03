@@ -115,6 +115,40 @@ func TestAuthMissingCredentials(t *testing.T) {
 	}
 }
 
+// TestAuthFlatCredentials covers the pre-authorized credentials path: the
+// command only validates the file and prints the success line, with no browser
+// or network call and without writing a token file.
+func TestAuthFlatCredentials(t *testing.T) {
+	dir := t.TempDir()
+	setBaseEnv(t, dir)
+	// Keep the repository's .env out of the command's working directory.
+	t.Chdir(dir)
+
+	credentialsPath := filepath.Join(dir, "credentials.json")
+	tokenPath := filepath.Join(dir, "token.json")
+	flat := `{"client_id": "id", "client_secret": "secret", "refresh_token": "rt"}`
+	if err := os.WriteFile(credentialsPath, []byte(flat), 0o600); err != nil {
+		t.Fatalf("write credentials: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"auth"}, &stdout, &stderr); err != nil {
+		t.Fatalf("run(auth) error = %v, stderr = %q", err, stderr.String())
+	}
+	if got, want := stdout.String(), "authenticated ok\n"; got != want {
+		t.Fatalf("stdout = %q, want %q", got, want)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want no consent URL", stderr.String())
+	}
+	if data, err := os.ReadFile(credentialsPath); err != nil || string(data) != flat {
+		t.Fatalf("credentials.json = %q (err = %v), want it left untouched", data, err)
+	}
+	if _, err := os.Stat(tokenPath); !os.IsNotExist(err) {
+		t.Fatalf("token file written for flat credentials: %v", err)
+	}
+}
+
 // TestEndToEndAnalyzeThenReport runs the golden path that needs no Gmail
 // access: stored financial emails -> analyze against a fake OpenAI-compatible
 // server -> transactions.csv -> report.md.

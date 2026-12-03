@@ -39,7 +39,8 @@ Commands:
 
 Environment:
   FINANCE_AGENT_DATA_DIR           data dir for the local JSON store (default ./data)
-  FINANCE_AGENT_GMAIL_CREDENTIALS  OAuth2 client credentials file (default ./credentials.json)
+  FINANCE_AGENT_GMAIL_CREDENTIALS  OAuth2 client credentials file (default ./credentials.json);
+                                   Google desktop JSON or flat {client_id,client_secret,refresh_token} JSON (skips browser login)
   FINANCE_AGENT_GMAIL_TOKEN        cached OAuth2 token file (default ./token.json)
   FINANCE_AGENT_MONTHS             lookback window in months (default 2)
   FINANCE_AGENT_LLM_BASE_URL       OpenAI-compatible API root, e.g. https://host/v1 (required by analyze)

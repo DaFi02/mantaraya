@@ -23,4 +23,4 @@ an ordered report (Markdown + CSV) that a future dashboard will consume.
 ## Log
 
 - L1 (original request, verbatim): "quiero hacer una app pero vamos por partes / primero quiero hacer una automatizacion para medir mis gastos por lo que uqiero que conectemos a mi correo para ver cuando plineo o yapeo y tambien ingresan a mis bancos lo haremos en GO, pero haremos algo importante, quiero un agente ahora para analisis de todos mis correos ! por lo menos de hace un mes o dos meses relacionados a banca y gastos o ingresos!"
-- L2 (user answers): Gmail provider; LLM API compatible con OpenAI; deliverable: "hagamos un informe odernado para tener toda la data y luego hacer un dashboard bonito, sera el omcienzo de la APP".
+- L4: User asked where to put the API key, then requested .env support; chose godotenv (env vars exported in shell win over .env values); security policy blocks creating any `.env*` path, so the template ships as `env.example` (no leading dot), copied to `.env` by the user. Done in commit 6ff1432.

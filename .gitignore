@@ -8,3 +8,8 @@ token.json
 
 # Built binary.
 /finance-agent
+
+# Google OAuth credential files (never commit real secrets)
+*client_secret_*.json
+gmail.json
+gmail_cliente.json
