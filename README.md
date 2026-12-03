@@ -1,0 +1,188 @@
+# finance-agent
+
+`finance-agent` connects to a Gmail account over OAuth2, finds Yape/Plin and
+Peruvian-bank income/expense notification emails from the last N months
+(`FINANCE_AGENT_MONTHS`, default 2), extracts one structured transaction per
+email with an OpenAI-compatible LLM, and writes two artifacts that a future
+dashboard can consume: `data/transactions.csv` (one stable CSV row per
+transaction) and `data/report.md`, an ordered Markdown report grouped by
+month, category and source.
+
+The tool is a small Go CLI with four subcommands: `auth`, `fetch`, `analyze`
+and `report`. Everything it keeps on disk lives under the data directory;
+nothing is uploaded anywhere except the email text sent to the LLM endpoint you
+configure.
+
+## Requirements
+
+- Go 1.27 or newer.
+- A Google account with the notification emails you want to analyze.
+- An OpenAI-compatible chat-completions API (base URL + API key).
+
+## Setup
+
+### 1. Google Cloud OAuth credentials
+
+The Gmail connector uses the OAuth2 "desktop app" flow, so you need your own
+Google Cloud client. It is free for personal use.
+
+1. Open <https://console.cloud.google.com/> and create a new project (or pick an
+   existing one).
+2. In "APIs & Services -> Library", search for **Gmail API** and click
+   **Enable**.
+3. In "APIs & Services -> OAuth consent screen", choose the **External** user
+   type, fill in the app name and your email, and - while the app is still in
+   **Testing** - add your own Google account under **Test users**. Without a
+   test user, Google rejects the consent request with `access_denied`.
+4. In "APIs & Services -> Credentials", click **Create credentials ->
+   OAuth client ID**, choose application type **Desktop app**, and create it.
+5. Download the client JSON with the download button and save it as
+   `credentials.json` in the repository root (the default location), or point
+   `FINANCE_AGENT_GMAIL_CREDENTIALS` at it.
+
+The only scope requested is `https://www.googleapis.com/auth/gmail.readonly`:
+the app can read mail and cannot modify, send or delete anything.
+
+### 2. Environment variables
+
+All settings come from the environment; there is no config file.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `FINANCE_AGENT_DATA_DIR` | `./data` | Directory for the local store, `transactions.csv` and `report.md`. |
+| `FINANCE_AGENT_GMAIL_CREDENTIALS` | `./credentials.json` | OAuth2 client JSON downloaded from Google Cloud (desktop app type). |
+| `FINANCE_AGENT_GMAIL_TOKEN` | `./token.json` | Cached OAuth2 token; written by `auth` with mode 0600 and refreshed automatically. |
+| `FINANCE_AGENT_MONTHS` | `2` | Lookback window, in months, for `fetch` (must be >= 1). |
+| `FINANCE_AGENT_LLM_BASE_URL` | (none) | OpenAI-compatible API root, e.g. `https://api.example.com/v1`. Required by `analyze`. |
+| `FINANCE_AGENT_LLM_API_KEY` | (none) | Bearer token sent as `Authorization: Bearer ...`. Optional, so keyless local servers work. |
+| `FINANCE_AGENT_LLM_MODEL` | (none) | Chat model name, e.g. `gpt-4o-mini`. Required by `analyze`. |
+
+`auth`, `fetch` and `report` never read the LLM settings, so they keep working
+while the API details are unset. `analyze` fails fast and names the missing
+variable.
+
+The default file names are ignored by git (`.gitignore` covers
+`data/`, `credentials.json` and `token.json`), but keep the token and the
+client secret private anyway.
+
+## Usage
+
+Run the four steps in order. The first one opens a browser (or prints a URL) for
+the consent screen; the rest are non-interactive.
+
+```sh
+go run ./cmd/finance-agent auth
+go run ./cmd/finance-agent fetch
+go run ./cmd/finance-agent analyze
+go run ./cmd/finance-agent report
+```
+
+`auth` starts a loopback listener, prints the consent URL to stderr and stores
+the token once you approve:
+
+```text
+authenticated ok
+```
+
+`fetch` asks Gmail for messages after the lookback window, keeps their
+headers and text bodies, and replaces `data/messages.json`:
+
+```text
+fetched 137 messages
+```
+
+Use `-max-results N` to cap the number of messages fetched during a first,
+cheap trial run (`0` means no limit):
+
+```sh
+go run ./cmd/finance-agent fetch -max-results 50
+```
+
+`analyze` keeps the stored emails that look like banking or payment
+notifications (Yape, Plin, BCP, BBVA, Interbank, Scotiabank, transfers,
+receipts and similar keywords in sender or subject), sends each one to the LLM
+and writes `data/transactions.csv`. `-limit N` caps how many financial emails
+are sent:
+
+```text
+analyzed 137 of 137 emails
+income: 3 transactions, sum 485000 cents
+expense: 42 transactions, sum 127350 cents
+unknown: 2 transactions
+saved 47 transactions to data/transactions.csv
+```
+
+The CSV header is stable for the future dashboard:
+
+```text
+id,email_from,email_subject,email_date,direction,amount_cents,currency,counterparty,category,source,confidence
+```
+
+`report` reads that CSV and writes `data/report.md`, printing the same Markdown
+to stdout. The report is deterministic: months newest first, categories by
+expense amount, rows by date, and transactions below 0.5 confidence are counted
+but kept out of the totals and flagged for review:
+
+```text
+# Informe de gastos e ingresos
+
+Generado: 2024-06-01T12:00:00Z
+
+| Resumen | Valor |
+| --- | --- |
+| Transacciones analizadas | 47 |
+| Ingresos | 3 |
+| Total ingresos | S/ 4850.00 |
+| Gastos | 42 |
+| Total gastos | S/ 1273.50 |
+| Sin clasificar | 2 |
+| Baja confianza (revisar) | 1 |
+
+## 2024-05
+
+### transfer
+
+| Fecha | Fuente | Tipo | Contraparte | Monto | Moneda |
+| --- | --- | --- | --- | --- | --- |
+| 2024-05-01 | yape | expense | Juan Perez | S/ 25.00 | PEN |
+
+## Fuentes
+
+| Fuente | Cantidad |
+| --- | --- |
+| yape | 18 |
+| plin | 9 |
+| bank | 15 |
+| other | 5 |
+```
+
+When there are no transactions, both the stdout output and `report.md` contain
+a single line, `No transactions registered.`
+
+Any subcommand accepts `-h` for its own flags, and `finance-agent help` prints
+the full usage text with the environment variable list.
+
+## Privacy
+
+Email contents - sender, subject, date and body text - are sent to the LLM
+endpoint set in `FINANCE_AGENT_LLM_BASE_URL` so the model can extract
+transactions. Choose an endpoint you trust to process that data, and note that
+whatever that provider logs is outside this tool's control. Only the emails
+that pass the banking/payment keyword filter are sent, not the whole mailbox.
+
+Gmail access is read-only (`gmail.readonly`): the app cannot send, label or
+delete email. Locally, `data/messages.json` stores the fetched emails,
+`credentials.json` holds the OAuth client secret and `token.json` holds the
+refresh token; all three stay on your machine and are ignored by git.
+
+## Development
+
+```sh
+go test ./...
+go vet ./...
+gofmt -l .
+```
+
+The CLI tests run end to end without network access: `analyze` is exercised
+against a fake OpenAI-compatible `httptest` server, and error paths such as a
+missing credentials file are checked in dry-run form.
