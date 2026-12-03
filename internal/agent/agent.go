@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"finance-agent/internal/formats"
 	"finance-agent/internal/llm"
 	"finance-agent/internal/store"
 )
@@ -68,6 +69,19 @@ type Transaction struct {
 	Confidence float64
 	// RawEvidence is the trimmed model output the transaction was built from.
 	RawEvidence string
+	// InternalTransfer is true when the movement ran between the user's own
+	// accounts: the counterparty or subject names one of filters.json's
+	// my_identifiers, or the body carries one of formats.json's
+	// own_account_markers. Internal transfers are reported but never counted as
+	// net income or expense.
+	InternalTransfer bool
+	// DuplicateOf is the ID of the earlier transaction this one repeats
+	// (same amount, currency and counterparty inside the dedup window), and
+	// empty when the transaction is not a duplicate. Both rows are kept.
+	DuplicateOf string
+	// FormatID is the formats.json entry that extracted the transaction, and
+	// empty when the LLM did the extraction.
+	FormatID string
 }
 
 // extraction is the JSON object the model is asked to return per email.
@@ -101,13 +115,15 @@ Peruvian format examples, one exact JSON object each:
 - "COBRASTE S/ 1500.00 de Interbank" -> {"direction":"income","amount_cents":150000,"currency":"PEN","counterparty":"Interbank","category":"transfer","source":"bank","confidence":0.9}
 - A debit or credit alert from a bank without an amount, a card marketing email or a "cambios en monto de yapeo" settings alert -> {"direction":"none","amount_cents":0,"currency":"PEN","counterparty":"","category":"other","source":"bank","confidence":0.95}`
 
-// Analyze classifies messages one by one, in order, with one LLM call each.
+// Analyze classifies messages one by one, in order.
 //
-// A message the model cannot handle (transport error, empty completion,
-// unparseable output) yields a Transaction with Direction unknown and
-// Confidence 0; it never aborts the batch. The returned error is reserved for
-// programming errors such as a nil client.
-func Analyze(ctx context.Context, client ChatClient, messages []store.Message) ([]Transaction, error) {
+// A transaction the format registry can read deterministically is built from
+// the registry match with no model call; only unmatched messages reach the
+// client. A message the model cannot handle (transport error, empty
+// completion, unparseable output) yields a Transaction with Direction unknown
+// and Confidence 0; it never aborts the batch. The returned error is reserved
+// for programming errors such as a nil client.
+func Analyze(ctx context.Context, client ChatClient, messages []store.Message, reg formats.Registry) ([]Transaction, error) {
 	if client == nil {
 		return nil, errors.New("agent: nil LLM client")
 	}
@@ -116,14 +132,15 @@ func Analyze(ctx context.Context, client ChatClient, messages []store.Message) (
 	// better served without concurrency pressure.
 	txs := make([]Transaction, 0, len(messages))
 	for _, msg := range messages {
-		txs = append(txs, analyzeMessage(ctx, client, msg))
+		txs = append(txs, analyzeMessage(ctx, client, msg, reg))
 	}
 	return txs, nil
 }
 
 // analyzeMessage turns one email into a Transaction, degrading to an unknown
-// transaction instead of returning an error.
-func analyzeMessage(ctx context.Context, client ChatClient, msg store.Message) Transaction {
+// transaction instead of returning an error. It tries the deterministic format
+// registry first and falls back to the model for the emails it cannot read.
+func analyzeMessage(ctx context.Context, client ChatClient, msg store.Message, reg formats.Registry) Transaction {
 	tx := Transaction{
 		ID:           "tx-" + msg.ID,
 		EmailID:      msg.ID,
@@ -134,6 +151,16 @@ func analyzeMessage(ctx context.Context, client ChatClient, msg store.Message) T
 		Currency:     DefaultCurrency,
 		Category:     "other",
 		Source:       "other",
+	}
+
+	if extracted, ok := formats.Extract(msg, reg); ok {
+		tx.Direction = normalizeDirection(extracted.Direction)
+		tx.AmountCents = absolute(extracted.AmountCents)
+		tx.Currency = normalizeCurrency(extracted.Currency)
+		tx.Counterparty = extracted.Counterparty
+		tx.Confidence = clampConfidence(extracted.Confidence)
+		tx.FormatID = extracted.FormatID
+		return tx
 	}
 
 	resp, err := client.ChatCompletion(ctx, llm.ChatRequest{

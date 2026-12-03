@@ -380,3 +380,79 @@ func between(t *testing.T, s, start, end string) string {
 	}
 	return rest[:j]
 }
+
+// TestHandlerExcludesInternalAndDuplicatesFromTotals covers net totals: the
+// internal transfer and the duplicate row are listed and badged, but their
+// amounts never reach the income or expense currency totals.
+func TestHandlerExcludesInternalAndDuplicatesFromTotals(t *testing.T) {
+	txs := []agent.Transaction{
+		{
+			ID:               "tx-internal",
+			EmailFrom:        "notificaciones@yape.pe",
+			EmailSubject:     "Yapeaste S/ 25.00 a Diego Andia",
+			EmailDate:        time.Date(2024, 5, 1, 10, 0, 0, 0, time.UTC),
+			Direction:        agent.DirectionExpense,
+			AmountCents:      2500,
+			Currency:         "PEN",
+			Counterparty:     "Diego Andia",
+			Category:         "other",
+			Source:           "other",
+			Confidence:       0.98,
+			InternalTransfer: true,
+			FormatID:         "yape-yapeaste",
+		},
+		{
+			ID:           "tx-duplicate",
+			EmailFrom:    "notificaciones@yape.pe",
+			EmailSubject: "Yapeaste S/ 10.00 a Juan Perez",
+			EmailDate:    time.Date(2024, 5, 2, 10, 0, 0, 0, time.UTC),
+			Direction:    agent.DirectionExpense,
+			AmountCents:  1000,
+			Currency:     "PEN",
+			Counterparty: "Juan Perez",
+			Category:     "other",
+			Source:       "other",
+			Confidence:   0.98,
+			DuplicateOf:  "tx-original",
+		},
+		{
+			ID:           "tx-income",
+			EmailFrom:    "alertas@bcp.com.pe",
+			EmailSubject: "Abono de haberes",
+			EmailDate:    time.Date(2024, 5, 3, 8, 0, 0, 0, time.UTC),
+			Direction:    agent.DirectionIncome,
+			AmountCents:  150000,
+			Currency:     "PEN",
+			Counterparty: "ACME SAC",
+			Category:     "salary",
+			Source:       "bank",
+			Confidence:   0.98,
+		},
+	}
+	dir := t.TempDir()
+	writeTransactions(t, dir, txs)
+
+	code, body := serve(t, dir)
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", code, http.StatusOK)
+	}
+
+	cards := between(t, body, `<section class="cards">`, "</section>")
+	if !strings.Contains(cards, "<li>S/ 1500.00</li>") {
+		t.Fatalf("cards =\n%s\nwant the income total", cards)
+	}
+	for _, unwanted := range []string{"<li>S/ 25.00</li>", "<li>S/ 10.00</li>"} {
+		if strings.Contains(cards, unwanted) {
+			t.Fatalf("cards =\n%s\nwant %q kept out of the totals", cards, unwanted)
+		}
+	}
+
+	for _, want := range []string{
+		`class="badge internal">internal<`,
+		`class="badge duplicate">duplicate<`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("body =\n%s\nwant the fixed badge %q", body, want)
+		}
+	}
+}

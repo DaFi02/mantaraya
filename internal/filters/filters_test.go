@@ -19,7 +19,10 @@ func TestLoadMissingFile(t *testing.T) {
 		t.Fatalf("Load(missing) error = %v, want nil (filters are optional)", err)
 	}
 	if len(f.ExcludeSenders) != 0 || len(f.IncludeSenders) != 0 {
-		t.Fatalf("Load(missing) = %#v, want the zero Filters", f)
+		t.Fatalf("Load(missing) = %#v, want no sender filters", f)
+	}
+	if len(f.MyIdentifiers) != 1 || f.MyIdentifiers[0] != "andia" {
+		t.Fatalf("Load(missing).MyIdentifiers = %#v, want the default [andia]", f.MyIdentifiers)
 	}
 }
 
@@ -118,6 +121,35 @@ func TestDecisionPrecedence(t *testing.T) {
 			if got := Decision(in, tt.from); got != tt.want {
 				t.Fatalf("Decision(%q) = %q, want %q", tt.from, got, tt.want)
 			}
+		})
+	}
+}
+
+// TestLoadMyIdentifiers covers the own-name markers: they default when the
+// field is missing, are normalized when present, and an explicit empty list
+// disables the internal-transfer detection.
+func TestLoadMyIdentifiers(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want []string
+	}{
+		{name: "missing field", body: `{"exclude_senders":["yape.pe"]}`, want: []string{"andia"}},
+		{name: "explicit list", body: `{"my_identifiers":[" Andia ","Muñoz",""]}`, want: []string{"andia", "muñoz"}},
+		{name: "explicit empty", body: `{"my_identifiers":[]}`, want: nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "filters.json")
+			if err := os.WriteFile(path, []byte(tt.body), 0o600); err != nil {
+				t.Fatalf("write %s: %v", path, err)
+			}
+			f, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load(valid) error = %v", err)
+			}
+			assertEntries(t, "MyIdentifiers", f.MyIdentifiers, tt.want)
 		})
 	}
 }

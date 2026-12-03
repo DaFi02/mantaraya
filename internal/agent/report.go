@@ -24,10 +24,11 @@ var reportSources = []string{"yape", "plin", "bank", "other"}
 //
 // The output is deterministic: summary totals are grouped per currency in
 // alphabetical order, months are ordered descending, categories by expense
-// amount descending and rows by date descending. Every transaction is counted
-// in the summary, but amounts of transactions whose Confidence is below 0.5
-// are kept out of the totals and reported as a separate low-confidence count
-// for review.
+// amount descending and rows by date descending. Every transaction is listed,
+// but amounts of transactions whose Confidence is below 0.5 are kept out of the
+// totals and reported as a separate low-confidence count for review, and
+// internal transfers and duplicates are totalled on their own lines instead of
+// counting as income or expense.
 func RenderMarkdown(txs []Transaction, w io.Writer) error {
 	if len(txs) == 0 {
 		_, err := io.WriteString(w, "No transactions registered.\n")
@@ -53,13 +54,31 @@ func renderReport(txs []Transaction, now time.Time) string {
 // direction, but only amounts at or above lowConfidenceThreshold contribute
 // to the totals; the rest are shown as a review count. Rows of direction none
 // are not money movements, so they appear in no count and no total at all.
+//
+// Internal transfers and duplicates are not net income or expense: they are
+// counted and totalled on their own lines and stay out of the direction sums.
 func writeSummary(b *strings.Builder, txs []Transaction) {
 	counts := map[string]int{}
 	totals := map[string]map[string]int64{}
 	lowConfidence := 0
+	internalCount, duplicateCount := 0, 0
+	internalTotals := map[string]int64{}
+	duplicateTotals := map[string]int64{}
 	for _, tx := range txs {
 		direction := normalizeDirection(tx.Direction)
 		if direction == DirectionNone {
+			continue
+		}
+		if tx.InternalTransfer || tx.DuplicateOf != "" {
+			currency := reportCurrency(tx.Currency)
+			if tx.InternalTransfer {
+				internalCount++
+				internalTotals[currency] += tx.AmountCents
+			}
+			if tx.DuplicateOf != "" {
+				duplicateCount++
+				duplicateTotals[currency] += tx.AmountCents
+			}
 			continue
 		}
 		counts[direction]++
@@ -82,7 +101,9 @@ func writeSummary(b *strings.Builder, txs []Transaction) {
 	fmt.Fprintf(b, "| Gastos | %d |\n", counts[DirectionExpense])
 	fmt.Fprintf(b, "| Total gastos | %s |\n", formatTotals(totals[DirectionExpense]))
 	fmt.Fprintf(b, "| Sin clasificar | %d |\n", counts[DirectionUnknown])
-	fmt.Fprintf(b, "| Baja confianza (revisar) | %d |\n\n", lowConfidence)
+	fmt.Fprintf(b, "| Baja confianza (revisar) | %d |\n", lowConfidence)
+	fmt.Fprintf(b, "Transferencias internas: %d (%s) — no cuentan\n", internalCount, formatTotals(internalTotals))
+	fmt.Fprintf(b, "Duplicados: %d (%s)\n\n", duplicateCount, formatTotals(duplicateTotals))
 }
 
 // formatTotals renders one amount per currency, currencies sorted so the
@@ -130,7 +151,7 @@ func writeMonth(b *strings.Builder, txs []Transaction) {
 	for _, tx := range txs {
 		category := normalizeLabel(tx.Category, "other")
 		byCategory[category] = append(byCategory[category], tx)
-		if normalizeDirection(tx.Direction) == DirectionExpense {
+		if normalizeDirection(tx.Direction) == DirectionExpense && !tx.InternalTransfer && tx.DuplicateOf == "" {
 			expense[category] += tx.AmountCents
 		}
 	}
@@ -162,7 +183,7 @@ func writeMonth(b *strings.Builder, txs []Transaction) {
 			fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s |\n",
 				tx.EmailDate.UTC().Format("2006-01-02"),
 				sourceBucket(tx.Source),
-				normalizeDirection(tx.Direction),
+				directionCell(tx),
 				cell(tx.Counterparty),
 				HumanizeAmount(tx.AmountCents, currency),
 				currency)
@@ -204,6 +225,20 @@ func sourceBucket(raw string) string {
 	return "other"
 }
 
+// directionCell renders the type cell of one row, marking the rows the report
+// keeps out of the sums: "expense (interna)" for an internal transfer and
+// "expense (dup)" for a duplicate.
+func directionCell(tx Transaction) string {
+	label := normalizeDirection(tx.Direction)
+	if tx.InternalTransfer {
+		label += " (interna)"
+	}
+	if tx.DuplicateOf != "" {
+		label += " (dup)"
+	}
+	return label
+}
+
 // cell keeps a free-form value from breaking the Markdown table.
 func cell(s string) string {
 	s = strings.ReplaceAll(s, "|", `\|`)
@@ -234,15 +269,15 @@ func ReadCSV(r io.Reader) ([]Transaction, error) {
 	if len(records) == 0 {
 		return nil, errors.New("read transactions CSV: missing header row")
 	}
-	if !slices.Equal(records[0], csvHeader) {
+	if !slices.Equal(records[0], csvHeader) && !slices.Equal(records[0], legacyCSVHeader) {
 		return nil, fmt.Errorf("read transactions CSV: header = %v, want %v", records[0], csvHeader)
 	}
 
 	txs := make([]Transaction, 0, len(records)-1)
 	for i, record := range records[1:] {
 		line := i + 2
-		if len(record) != len(csvHeader) {
-			return nil, fmt.Errorf("read transactions CSV: line %d has %d columns, want %d", line, len(record), len(csvHeader))
+		if len(record) != len(records[0]) {
+			return nil, fmt.Errorf("read transactions CSV: line %d has %d columns, want %d", line, len(record), len(records[0]))
 		}
 		date, err := time.Parse(time.RFC3339, record[3])
 		if err != nil {
@@ -256,6 +291,22 @@ func ReadCSV(r io.Reader) ([]Transaction, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read transactions CSV: line %d: parse confidence: %w", line, err)
 		}
+
+		// A legacy CSV stops at the confidence column; the new columns keep
+		// their zero values.
+		internalTransfer := false
+		duplicateOf, formatID := "", ""
+		if len(record) > len(legacyCSVHeader) {
+			if raw := record[11]; raw != "" {
+				internalTransfer, err = strconv.ParseBool(raw)
+				if err != nil {
+					return nil, fmt.Errorf("read transactions CSV: line %d: parse internal_transfer: %w", line, err)
+				}
+			}
+			duplicateOf = record[12]
+			formatID = record[13]
+		}
+
 		txs = append(txs, Transaction{
 			ID:           record[0],
 			EmailFrom:    record[1],
@@ -268,6 +319,11 @@ func ReadCSV(r io.Reader) ([]Transaction, error) {
 			Category:     record[8],
 			Source:       record[9],
 			Confidence:   confidence,
+			// The four new columns of a current CSV; a legacy row keeps the zero
+			// values read above.
+			InternalTransfer: internalTransfer,
+			DuplicateOf:      duplicateOf,
+			FormatID:         formatID,
 		})
 	}
 	return txs, nil

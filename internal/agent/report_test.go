@@ -268,18 +268,21 @@ func TestReadCSVRoundTrip(t *testing.T) {
 			Category:     "salary",
 			Source:       "bank",
 			Confidence:   1,
+			FormatID:     "interbank-constancia",
 		},
 		{
-			ID:           "tx-2",
-			EmailFrom:    "notificaciones@yape.pe",
-			EmailSubject: "Movimiento Yape",
-			EmailDate:    time.Date(2024, 5, 1, 10, 30, 0, 0, time.UTC),
-			Direction:    DirectionUnknown,
-			AmountCents:  0,
-			Currency:     "PEN",
-			Category:     "other",
-			Source:       "other",
-			Confidence:   0.4,
+			ID:               "tx-2",
+			EmailFrom:        "notificaciones@yape.pe",
+			EmailSubject:     "Movimiento Yape",
+			EmailDate:        time.Date(2024, 5, 1, 10, 30, 0, 0, time.UTC),
+			Direction:        DirectionUnknown,
+			AmountCents:      0,
+			Currency:         "PEN",
+			Category:         "other",
+			Source:           "other",
+			Confidence:       0.4,
+			InternalTransfer: true,
+			DuplicateOf:      "tx-1",
 		},
 	}
 
@@ -306,7 +309,10 @@ func TestReadCSVRoundTrip(t *testing.T) {
 			got[i].Counterparty != want.Counterparty ||
 			got[i].Category != want.Category ||
 			got[i].Source != want.Source ||
-			got[i].Confidence != want.Confidence {
+			got[i].Confidence != want.Confidence ||
+			got[i].InternalTransfer != want.InternalTransfer ||
+			got[i].DuplicateOf != want.DuplicateOf ||
+			got[i].FormatID != want.FormatID {
 			t.Fatalf("transaction %d = %+v, want %+v", i, got[i], want)
 		}
 	}
@@ -410,5 +416,126 @@ func TestRenderMarkdownExcludesNoneFromTotals(t *testing.T) {
 	}
 	if strings.Contains(summary, "S/ 50.00") || strings.Contains(summary, "S/ 9.00") {
 		t.Fatalf("summary =\n%s\nwant the not-a-transaction amounts kept out of the totals", summary)
+	}
+}
+
+// TestWriteCSVNewColumns covers the three trailing columns the report and the
+// dashboard read: internal_transfer, duplicate_of and format_id.
+func TestWriteCSVNewColumns(t *testing.T) {
+	txs := []Transaction{{
+		ID:               "tx-1",
+		EmailFrom:        "notificaciones@yape.pe",
+		EmailSubject:     "Yapeaste S/ 50.00 a Diego Andia",
+		EmailDate:        time.Date(2024, 5, 1, 10, 30, 0, 0, time.UTC),
+		Direction:        DirectionExpense,
+		AmountCents:      5000,
+		Currency:         "PEN",
+		Counterparty:     "Diego Andia",
+		Category:         "other",
+		Source:           "other",
+		Confidence:       0.98,
+		InternalTransfer: true,
+		DuplicateOf:      "tx-0",
+		FormatID:         "yape-yapeaste",
+	}}
+
+	var buf bytes.Buffer
+	if err := WriteCSV(&buf, txs); err != nil {
+		t.Fatalf("WriteCSV() error = %v, want nil", err)
+	}
+	if !strings.Contains(buf.String(), ",0.98,true,tx-0,yape-yapeaste") {
+		t.Fatalf("CSV =\n%s\nwant the internal_transfer, duplicate_of and format_id columns", buf.String())
+	}
+	if !strings.Contains(buf.String(), "confidence,internal_transfer,duplicate_of,format_id") {
+		t.Fatalf("CSV =\n%s\nwant the three trailing header columns", buf.String())
+	}
+}
+
+// TestReadCSVLegacyHeader covers the back-compatible read: a CSV written before
+// the new columns existed still loads, with their zero values.
+func TestReadCSVLegacyHeader(t *testing.T) {
+	const legacy = `id,email_from,email_subject,email_date,direction,amount_cents,currency,counterparty,category,source,confidence
+tx-1,notificaciones@yape.pe,Yape: pagaste S/ 25.00,2024-05-01T10:30:00Z,expense,2500,PEN,Juan Perez,transfer,yape,0.90
+`
+	txs, err := ReadCSV(strings.NewReader(legacy))
+	if err != nil {
+		t.Fatalf("ReadCSV(legacy header) error = %v, want nil", err)
+	}
+	if len(txs) != 1 {
+		t.Fatalf("ReadCSV() returned %d transactions, want 1", len(txs))
+	}
+	tx := txs[0]
+	if tx.ID != "tx-1" || tx.AmountCents != 2500 || tx.Counterparty != "Juan Perez" {
+		t.Fatalf("transaction = %#v, want the legacy row parsed", tx)
+	}
+	if tx.InternalTransfer || tx.DuplicateOf != "" || tx.FormatID != "" {
+		t.Fatalf("transaction = %#v, want the new columns defaulted on a legacy row", tx)
+	}
+}
+
+// TestRenderMarkdownExcludesInternalAndDuplicates covers net-expense reporting:
+// internal transfers and duplicates are counted and totalled on their own lines
+// but stay out of the income and expense sums, and their rows are marked.
+func TestRenderMarkdownExcludesInternalAndDuplicates(t *testing.T) {
+	txs := []Transaction{
+		{
+			ID:               "tx-internal",
+			EmailDate:        time.Date(2024, 5, 20, 10, 0, 0, 0, time.UTC),
+			Direction:        DirectionIncome,
+			AmountCents:      150000,
+			Currency:         "PEN",
+			Counterparty:     "Diego Andia",
+			Category:         "transfer",
+			Source:           "other",
+			Confidence:       0.98,
+			InternalTransfer: true,
+		},
+		{
+			ID:           "tx-expense",
+			EmailDate:    time.Date(2024, 5, 21, 10, 0, 0, 0, time.UTC),
+			Direction:    DirectionExpense,
+			AmountCents:  2500,
+			Currency:     "PEN",
+			Counterparty: "Juan Perez",
+			Category:     "transfer",
+			Source:       "other",
+			Confidence:   0.98,
+		},
+		{
+			ID:           "tx-duplicate",
+			EmailDate:    time.Date(2024, 5, 21, 10, 5, 0, 0, time.UTC),
+			Direction:    DirectionExpense,
+			AmountCents:  2500,
+			Currency:     "PEN",
+			Counterparty: "Juan Perez",
+			Category:     "transfer",
+			Source:       "other",
+			Confidence:   0.98,
+			DuplicateOf:  "tx-expense",
+		},
+	}
+
+	out := renderFixture(t, txs)
+	summary := between(t, out, "| Resumen | Valor |", "\n\n")
+	for _, want := range []string{
+		"| Ingresos | 0 |",
+		"| Total ingresos | 0.00 |",
+		"| Gastos | 1 |",
+		"| Total gastos | S/ 25.00 |",
+		"Transferencias internas: 1 (S/ 1500.00) — no cuentan",
+		"Duplicados: 1 (S/ 25.00)",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("summary =\n%s\nwant it to contain %q", summary, want)
+		}
+	}
+	if !strings.Contains(out, "| income (interna) |") {
+		t.Fatalf("report =\n%s\nwant the internal row marked", out)
+	}
+	if !strings.Contains(out, "| expense (dup) |") {
+		t.Fatalf("report =\n%s\nwant the duplicate row marked", out)
+	}
+	if !strings.Contains(out, "| expense |") {
+		t.Fatalf("report =\n%s\nwant the kept expense row unmarked", out)
 	}
 }

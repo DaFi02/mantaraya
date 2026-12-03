@@ -114,7 +114,23 @@ type row struct {
 	Source       string
 	Counterparty string
 	Confidence   string
+	// Markers are the extra badges of the row: internal transfer, duplicate.
+	Markers []marker
 }
+
+// marker is one extra badge of a row. Class and Label come from the fixed sets
+// below, never from stored data.
+type marker struct {
+	Class string
+	Label string
+}
+
+// Fixed marker badges. The class is also the CSS hook, so it is allowlisted by
+// construction.
+var (
+	internalMarker  = marker{Class: "internal", Label: "internal"}
+	duplicateMarker = marker{Class: "duplicate", Label: "duplicate"}
+)
 
 // buildPage sorts the transactions and derives the summary cards and rows.
 func buildPage(txs []agent.Transaction) pageData {
@@ -139,13 +155,20 @@ func buildPage(txs []agent.Transaction) pageData {
 	expenseTotals := currencyTotals{}
 	for _, tx := range sorted {
 		direction := directionClass(tx.Direction)
+		// Internal transfers and duplicates are listed but not net income or
+		// expense, so their amounts stay out of the currency totals.
+		countsAsNet := !tx.InternalTransfer && tx.DuplicateOf == ""
 		switch direction {
 		case agent.DirectionIncome:
 			data.Income.Count++
-			incomeTotals[currencyOf(tx.Currency)] += tx.AmountCents
+			if countsAsNet {
+				incomeTotals[currencyOf(tx.Currency)] += tx.AmountCents
+			}
 		case agent.DirectionExpense:
 			data.Expense.Count++
-			expenseTotals[currencyOf(tx.Currency)] += tx.AmountCents
+			if countsAsNet {
+				expenseTotals[currencyOf(tx.Currency)] += tx.AmountCents
+			}
 		default:
 			data.Unknown++
 		}
@@ -160,6 +183,7 @@ func buildPage(txs []agent.Transaction) pageData {
 			Source:       tx.Source,
 			Counterparty: tx.Counterparty,
 			Confidence:   strconv.FormatFloat(tx.Confidence, 'f', 2, 64),
+			Markers:      rowMarkers(tx),
 		})
 	}
 	data.Income.Totals = incomeTotals.humanized()
@@ -184,6 +208,21 @@ func (c currencyTotals) humanized() []string {
 		out = append(out, agent.HumanizeAmount(c[currency], currency))
 	}
 	return out
+}
+
+// rowMarkers returns the fixed extra badges of a row.
+func rowMarkers(tx agent.Transaction) []marker {
+	markers := make([]marker, 0, 2)
+	if tx.InternalTransfer {
+		markers = append(markers, internalMarker)
+	}
+	if tx.DuplicateOf != "" {
+		markers = append(markers, duplicateMarker)
+	}
+	if len(markers) == 0 {
+		return nil
+	}
+	return markers
 }
 
 // directionClass maps a stored direction onto the fixed badge allowlist, so the
@@ -239,6 +278,8 @@ const pageTemplate = `<!DOCTYPE html>
   .badge.income { background: #173a24; color: #9fd3a7; }
   .badge.expense { background: #3d1c22; color: #f0a1ac; }
   .badge.unknown { background: #2a2f3a; color: #a8b0c2; }
+  .badge.internal { background: #1c2f3d; color: #8fc7f0; }
+  .badge.duplicate { background: #33301c; color: #e6d48f; }
   .empty { padding: 2rem 0; color: #8b93a7; }
   .empty code { color: #e6e9ef; }
 </style>
@@ -290,7 +331,7 @@ const pageTemplate = `<!DOCTYPE html>
         <td>{{.Date}}</td>
         <td>{{.From}}</td>
         <td>{{.Subject}}</td>
-        <td><span class="badge {{.Direction}}">{{.Direction}}</span></td>
+        <td><span class="badge {{.Direction}}">{{.Direction}}</span>{{range .Markers}} <span class="badge {{.Class}}">{{.Label}}</span>{{end}}</td>
         <td>{{.Amount}}</td>
         <td>{{.Currency}}</td>
         <td>{{.Category}}</td>

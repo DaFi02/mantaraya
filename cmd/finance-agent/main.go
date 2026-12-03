@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"finance-agent/internal/agent"
 	"finance-agent/internal/config"
 	"finance-agent/internal/filters"
+	"finance-agent/internal/formats"
 	"finance-agent/internal/gmail"
 	"finance-agent/internal/llm"
 	"finance-agent/internal/store"
@@ -44,11 +46,17 @@ Commands:
   senders  list the stored senders with message counts and the filter decision
            (excluded/included/heuristic/no), to choose the entries of the
            optional ./filters.json
-  analyze  classify the stored banking/expense emails with the
-           OpenAI-compatible LLM and save data/transactions.csv
+  analyze  extract the stored banking/expense emails and save
+           data/transactions.csv
            (-limit N caps how many financial emails are analyzed, 0 = all)
-           Applies ./filters.json: exclude_senders never reach the LLM,
-           include_senders always do, everything else uses the keyword heuristic.
+           Tries ./formats.json first: an email a registry entry reads becomes a
+           transaction with no model call, and only the unmatched emails go to
+           the OpenAI-compatible LLM. Applies ./filters.json: exclude_senders
+           never reach the LLM, include_senders always do, everything else
+           uses the keyword heuristic. my_identifiers and the registry's
+           own_account_markers flag internal transfers, and a duplicate
+           (same amount+currency+counterparty inside the dedup window) is
+           marked duplicate_of. Both stay out of the net totals.
   report   write the ordered Markdown report from data/transactions.csv
   serve    serve a local HTML view of data/transactions.csv
            (-addr sets the listen address, default $FINANCE_AGENT_WEB_ADDR or :8080)
@@ -62,6 +70,9 @@ Environment:
   FINANCE_AGENT_LLM_BASE_URL       OpenAI-compatible API root, e.g. https://host/v1 (required by analyze)
   FINANCE_AGENT_LLM_API_KEY        bearer token for the LLM API
   FINANCE_AGENT_LLM_MODEL          model name for chat completions
+  FINANCE_AGENT_DEDUP_WINDOW_MINUTES  duplicate window for analyze in minutes
+                                   (default 10); same amount+currency+counterparty
+                                   inside it is flagged duplicate_of
   FINANCE_AGENT_WEB_ADDR           listen address for serve (default :8080)
   .env in the current directory is loaded if present; exported env vars win.
 
@@ -272,6 +283,16 @@ func runAnalyze(cfg config.Config, limit int, stdout io.Writer) error {
 		return fmt.Errorf("analyze: %w", err)
 	}
 
+	registry, err := formats.Load(formats.DefaultPath)
+	if err != nil {
+		return fmt.Errorf("analyze: %w", err)
+	}
+
+	window, err := dedupWindow()
+	if err != nil {
+		return fmt.Errorf("analyze: %w", err)
+	}
+
 	financial := make([]store.Message, 0, len(messages))
 	filtered := 0
 	for _, msg := range messages {
@@ -288,10 +309,12 @@ func runAnalyze(cfg config.Config, limit int, stdout io.Writer) error {
 		financial = financial[:limit]
 	}
 
-	txs, err := agent.Analyze(context.Background(), client, financial)
+	txs, err := agent.Analyze(context.Background(), client, financial, registry)
 	if err != nil {
 		return fmt.Errorf("analyze: %w", err)
 	}
+	agent.MarkInternalTransfers(txs, financial, flt.MyIdentifiers, registry.OwnAccountMarkers)
+	agent.FlagDuplicates(txs, window)
 
 	path := filepath.Join(cfg.DataDir, "transactions.csv")
 	if err := saveTransactions(path, txs); err != nil {
@@ -299,6 +322,23 @@ func runAnalyze(cfg config.Config, limit int, stdout io.Writer) error {
 	}
 	printSummary(stdout, len(messages), len(financial), filtered, txs, path)
 	return nil
+}
+
+// envDedupWindowMinutes overrides how far apart two identical movements can be
+// and still count as duplicates.
+const envDedupWindowMinutes = "FINANCE_AGENT_DEDUP_WINDOW_MINUTES"
+
+// dedupWindow reads the duplicate-detection window from the environment.
+func dedupWindow() (time.Duration, error) {
+	raw := strings.TrimSpace(os.Getenv(envDedupWindowMinutes))
+	if raw == "" {
+		return agent.DefaultDedupWindow, nil
+	}
+	minutes, err := strconv.Atoi(raw)
+	if err != nil || minutes <= 0 {
+		return 0, fmt.Errorf("%s: invalid window %q, want a positive number of minutes", envDedupWindowMinutes, raw)
+	}
+	return time.Duration(minutes) * time.Minute, nil
 }
 
 // runSenders lists the stored senders with their message count and the filter
@@ -498,11 +538,20 @@ func saveTransactions(path string, txs []agent.Transaction) (err error) {
 
 // printSummary reports the analyzed counts and the income/expense totals. Rows
 // of direction none are counted separately because they are not money
-// movements, and the line only appears when there is at least one.
+// movements, and the line only appears when there is at least one. The internal
+// transfers and duplicates are counted too; the report keeps them out of the
+// net totals.
 func printSummary(w io.Writer, total, analyzed, filtered int, txs []agent.Transaction, path string) {
 	var incomeCount, expenseCount, unknownCount, notTransactionCount int
+	var internalCount, duplicateCount int
 	var incomeSum, expenseSum int64
 	for _, tx := range txs {
+		if tx.InternalTransfer {
+			internalCount++
+		}
+		if tx.DuplicateOf != "" {
+			duplicateCount++
+		}
 		switch tx.Direction {
 		case agent.DirectionIncome:
 			incomeCount++
@@ -528,5 +577,7 @@ func printSummary(w io.Writer, total, analyzed, filtered int, txs []agent.Transa
 	if notTransactionCount > 0 {
 		fmt.Fprintf(w, "not transactions: %d emails\n", notTransactionCount)
 	}
+	fmt.Fprintf(w, "internal transfers: %d transactions\n", internalCount)
+	fmt.Fprintf(w, "duplicates: %d transactions\n", duplicateCount)
 	fmt.Fprintf(w, "saved %d transactions to %s\n", len(txs), path)
 }

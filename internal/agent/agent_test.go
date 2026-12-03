@@ -3,13 +3,29 @@ package agent
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"finance-agent/internal/formats"
 	"finance-agent/internal/llm"
 	"finance-agent/internal/store"
 )
+
+// noFormats disables deterministic extraction, so every test that covers the
+// LLM path keeps exercising it.
+var noFormats = formats.Registry{}
+
+// shippedFormats loads the registry the repository ships at its root.
+func shippedFormats(t *testing.T) formats.Registry {
+	t.Helper()
+	reg, err := formats.Load(filepath.Join("..", "..", "formats.json"))
+	if err != nil {
+		t.Fatalf("formats.Load(shipped) error = %v, want nil", err)
+	}
+	return reg
+}
 
 // fakeClient is a stub llm client: it records the requests it receives and
 // returns the queued responses in order.
@@ -58,7 +74,7 @@ func TestAnalyzeParsesJSON(t *testing.T) {
 	}}}
 	msg := testMessage("18f0a1", "notificaciones@yape.pe", "Yape: pagaste S/ 25.00")
 
-	got, err := Analyze(context.Background(), client, []store.Message{msg})
+	got, err := Analyze(context.Background(), client, []store.Message{msg}, noFormats)
 	if err != nil {
 		t.Fatalf("Analyze() error = %v, want nil", err)
 	}
@@ -107,7 +123,7 @@ func TestAnalyzeTrimsMarkdownFences(t *testing.T) {
 		content: "```json\n{\"direction\":\"income\",\"amount_cents\":150000,\"currency\":\"PEN\",\"counterparty\":\"ACME SAC\",\"category\":\"salary\",\"source\":\"bank\",\"confidence\":0.75}\n```",
 	}}}
 
-	got, err := Analyze(context.Background(), client, []store.Message{testMessage("m1", "alertas@bcp.com.pe", "Abono de haberes")})
+	got, err := Analyze(context.Background(), client, []store.Message{testMessage("m1", "alertas@bcp.com.pe", "Abono de haberes")}, noFormats)
 	if err != nil {
 		t.Fatalf("Analyze() error = %v, want nil", err)
 	}
@@ -136,7 +152,7 @@ func TestAnalyzeContinuesAfterFailures(t *testing.T) {
 		testMessage("m4", "avisos@plin.pe", "Plin: recibiste"),
 	}
 
-	got, err := Analyze(context.Background(), client, msgs)
+	got, err := Analyze(context.Background(), client, msgs, noFormats)
 	if err != nil {
 		t.Fatalf("Analyze() error = %v, want nil: one bad email must not abort the batch", err)
 	}
@@ -180,7 +196,7 @@ func TestAnalyzeNormalizesAmountCurrencyAndDirection(t *testing.T) {
 		testMessage("m3", "no-reply@yape.pe", "Yape: pagaste S/ 12.00"),
 	}
 
-	got, err := Analyze(context.Background(), client, msgs)
+	got, err := Analyze(context.Background(), client, msgs, noFormats)
 	if err != nil {
 		t.Fatalf("Analyze() error = %v, want nil", err)
 	}
@@ -212,7 +228,7 @@ func TestAnalyzeDefaultCurrencyIsPEN(t *testing.T) {
 		content: `{"direction":"expense","amount_cents":990,"currency":"","category":"food","source":"yape","confidence":0.4}`,
 	}}}
 
-	got, err := Analyze(context.Background(), client, []store.Message{testMessage("m1", "yape", "pago")})
+	got, err := Analyze(context.Background(), client, []store.Message{testMessage("m1", "yape", "pago")}, noFormats)
 	if err != nil {
 		t.Fatalf("Analyze() error = %v, want nil", err)
 	}
@@ -226,7 +242,7 @@ func TestAnalyzePromptRequestsStrictJSON(t *testing.T) {
 		content: `{"direction":"expense","amount_cents":100,"currency":"PEN","category":"food","source":"yape","confidence":0.5}`,
 	}}}
 
-	if _, err := Analyze(context.Background(), client, []store.Message{testMessage("m1", "notificaciones@yape.pe", "Yape: pagaste S/ 1.00")}); err != nil {
+	if _, err := Analyze(context.Background(), client, []store.Message{testMessage("m1", "notificaciones@yape.pe", "Yape: pagaste S/ 1.00")}, noFormats); err != nil {
 		t.Fatalf("Analyze() error = %v, want nil", err)
 	}
 	if len(client.requests) != 1 {
@@ -253,7 +269,7 @@ func TestAnalyzePromptRequestsStrictJSON(t *testing.T) {
 }
 
 func TestAnalyzeRequiresClient(t *testing.T) {
-	if _, err := Analyze(context.Background(), nil, nil); err == nil {
+	if _, err := Analyze(context.Background(), nil, nil, noFormats); err == nil {
 		t.Fatalf("Analyze(nil client) error = nil, want non-nil")
 	}
 }
@@ -267,7 +283,7 @@ func TestAnalyzeKeepsNoneDirection(t *testing.T) {
 	}}}
 	msg := testMessage("p1", "promos@yape.pe", "Yape: Promos de la semana")
 
-	got, err := Analyze(context.Background(), client, []store.Message{msg})
+	got, err := Analyze(context.Background(), client, []store.Message{msg}, noFormats)
 	if err != nil {
 		t.Fatalf("Analyze() error = %v, want nil", err)
 	}
@@ -293,7 +309,7 @@ func TestAnalyzeYapeasteExample(t *testing.T) {
 	}}}
 	msg := testMessage("y1", "notificaciones@yape.pe", "Yapeaste S/ 120.00 a Maria Torres")
 
-	got, err := Analyze(context.Background(), client, []store.Message{msg})
+	got, err := Analyze(context.Background(), client, []store.Message{msg}, noFormats)
 	if err != nil {
 		t.Fatalf("Analyze() error = %v, want nil", err)
 	}
@@ -315,7 +331,7 @@ func TestAnalyzePromptDocumentsNoneAndPeruvianFormats(t *testing.T) {
 		content: `{"direction":"none","amount_cents":0,"currency":"PEN","category":"other","source":"other","confidence":0.9}`,
 	}}}
 
-	if _, err := Analyze(context.Background(), client, []store.Message{testMessage("m1", "alertas@interbank.pe", "Cambios en monto de yapeo alto")}); err != nil {
+	if _, err := Analyze(context.Background(), client, []store.Message{testMessage("m1", "alertas@interbank.pe", "Cambios en monto de yapeo alto")}, noFormats); err != nil {
 		t.Fatalf("Analyze() error = %v, want nil", err)
 	}
 	if len(client.requests) != 1 {
@@ -352,4 +368,103 @@ func TestAnalyzePromptDocumentsNoneAndPeruvianFormats(t *testing.T) {
 	if !strings.Contains(user, `direction "none"`) {
 		t.Fatalf("user prompt =\n%s\nwant the not-a-transaction reminder", user)
 	}
+}
+
+// TestAnalyzeExtractsKnownFormatWithoutLLM covers the regex-first flow: a body
+// the registry reads becomes a transaction with no model call, and only the
+// unmatched email reaches the fake client.
+func TestAnalyzeExtractsKnownFormatWithoutLLM(t *testing.T) {
+	reg := shippedFormats(t)
+	matched := store.Message{
+		ID:       "m1",
+		From:     "YAPE Notificaciones <notificaciones@yape.pe>",
+		Subject:  "Yapeaste S/ 120.00 a Maria Torres",
+		Date:     time.Date(2024, 5, 1, 10, 0, 0, 0, time.UTC),
+		BodyText: "Yapeaste S/ 120.00 a Maria Torres",
+	}
+	unmatched := testMessage("m2", "alertas@bcp.com.pe", "Aviso de tu cuenta")
+
+	client := &fakeClient{responses: []fakeResponse{{
+		content: `{"direction":"expense","amount_cents":2500,"currency":"PEN","counterparty":"Juan Perez","category":"transfer","source":"yape","confidence":0.9}`,
+	}}}
+
+	got, err := Analyze(context.Background(), client, []store.Message{matched, unmatched}, reg)
+	if err != nil {
+		t.Fatalf("Analyze() error = %v, want nil", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("Analyze() returned %d transactions, want 2", len(got))
+	}
+
+	tx := got[0]
+	if tx.FormatID != "yape-yapeaste" {
+		t.Fatalf("matched Transaction.FormatID = %q, want yape-yapeaste", tx.FormatID)
+	}
+	if tx.Confidence != 0.98 {
+		t.Fatalf("matched Transaction.Confidence = %v, want 0.98", tx.Confidence)
+	}
+	if tx.Direction != "expense" || tx.AmountCents != 12000 || tx.Currency != "PEN" || tx.Counterparty != "Maria Torres" {
+		t.Fatalf("matched transaction = %#v, want expense 12000 PEN cents to Maria Torres", tx)
+	}
+
+	if got[1].FormatID != "" {
+		t.Fatalf("unmatched Transaction.FormatID = %q, want the LLM fallback with no format", got[1].FormatID)
+	}
+	if got[1].AmountCents != 2500 {
+		t.Fatalf("unmatched Transaction.AmountCents = %d, want the LLM answer 2500", got[1].AmountCents)
+	}
+
+	if len(client.requests) != 1 {
+		t.Fatalf("client received %d requests, want 1 (only the unmatched email)", len(client.requests))
+	}
+	if !strings.Contains(userContent(client.requests[0]), unmatched.Subject) {
+		t.Fatalf("LLM request = %#v, want it to carry the unmatched email", client.requests[0])
+	}
+}
+
+// TestAnalyzeAllMatchedSkipsLLM covers a batch fully read by the registry: the
+// fake client is never called, even though it has no queued answer.
+func TestAnalyzeAllMatchedSkipsLLM(t *testing.T) {
+	reg := shippedFormats(t)
+	client := &fakeClient{}
+	msgs := []store.Message{
+		{
+			ID:       "m1",
+			From:     "notificaciones@yape.pe",
+			Subject:  "Yapeaste S/ 120.00 a Maria Torres",
+			Date:     time.Date(2024, 5, 1, 10, 0, 0, 0, time.UTC),
+			BodyText: "Yapeaste S/ 120.00 a Maria Torres",
+		},
+		{
+			ID:       "m2",
+			From:     "notificaciones@yape.pe",
+			Subject:  "Recibiste S/ 80.50 de Juan",
+			Date:     time.Date(2024, 5, 2, 10, 0, 0, 0, time.UTC),
+			BodyText: "Recibiste S/ 80.50 de Juan",
+		},
+	}
+
+	got, err := Analyze(context.Background(), client, msgs, reg)
+	if err != nil {
+		t.Fatalf("Analyze() error = %v, want nil", err)
+	}
+	if len(client.requests) != 0 {
+		t.Fatalf("client received %d requests, want 0 for a fully matched batch", len(client.requests))
+	}
+	if len(got) != 2 || got[0].FormatID != "yape-yapeaste" || got[1].FormatID != "yape-recibiste" {
+		t.Fatalf("transactions = %#v, want both extracted by the registry", got)
+	}
+	if got[1].Direction != "income" || got[1].AmountCents != 8050 {
+		t.Fatalf("incoming transaction = %#v, want income 8050 cents", got[1])
+	}
+}
+
+// userContent returns the user turn of a recorded chat request.
+func userContent(req llm.ChatRequest) string {
+	for _, msg := range req.Messages {
+		if msg.Role == "user" {
+			return msg.Content
+		}
+	}
+	return ""
 }

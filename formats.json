@@ -1,0 +1,59 @@
+{
+  "own_account_markers": ["cuenta simple propia", "propio", "mi numero"],
+  "formats": [
+    {
+      "id": "interbank-constancia",
+      "comment": "Interbank Constancia de Pago/transferencia Plin: Monto y moneda, Destinatario y Destino in the body",
+      "sender": "netinterbank",
+      "kind": "expense",
+      "amount": "Monto y moneda\\s*(?:S/\\.?|PEN|US\\$)\\s*([\\d,]+(?:\\.\\d+)?)",
+      "counterparty": "Destinatario\\s+([A-ZÁÉÍÓÚÑa-z ]{3,})",
+      "direction": "Destino\\s+Plin",
+      "currency_default": "PEN"
+    },
+    {
+      "id": "yape-yapeaste",
+      "comment": "Yape outgoing: 'Yapeaste S/ 120.00 a Maria Torres'",
+      "sender": "yape",
+      "kind": "expense",
+      "amount": "Yapeaste\\s*(?:S/\\.?|PEN)?\\s*([\\d,]+(?:\\.\\d+)?)",
+      "counterparty": "Yapeaste[^\\n]*?a\\s+([A-ZÁÉÍÓÚÑa-z. ]{3,})",
+      "currency_default": "PEN"
+    },
+    {
+      "id": "yape-recibiste",
+      "comment": "Yape incoming: 'Recibiste S/ 80.50 de Juan'",
+      "sender": "yape",
+      "kind": "income",
+      "amount": "Recibiste\\s*(?:S/\\.?|PEN)?\\s*([\\d,]+(?:\\.\\d+)?)",
+      "counterparty": "Recibiste[^\\n]*?de\\s+([A-ZÁÉÍÓÚÑa-z. ]{3,})",
+      "currency_default": "PEN"
+    },
+    {
+      "id": "yape-bcp-yapeo",
+      "comment": "BCP/Yape outgoing yapeo alerts: 'Realizaste un yapeo a celular de S/ 300.00' (or 'a NAME por S/ X')",
+      "sender": "yape|bcp|notificacionesbcp",
+      "kind": "expense",
+      "amount": "Realizaste un yapeo[^\\n]{0,60}?S/\\.?\\s*([\\d,]+(?:\\.\\d+)?)",
+      "counterparty": "Realizaste un yapeo[^\\n]*?de\\s+([A-ZÁÉÍÓÚÑa-z. ]{3,})",
+      "currency_default": "PEN"
+    },
+    {
+      "id": "yape-bcp-recibido",
+      "comment": "BCP/Yape incoming yapeo alerts: 'Recibiste un yapeo de S/ 20.00 de Baldeon Andia Mario Andre'",
+      "sender": "yape|bcp|notificacionesbcp",
+      "kind": "income",
+      "amount": "Recibiste un yapeo[^\\n]{0,40}?S/\\.?\\s*([\\d,]+(?:\\.\\d+)?)",
+      "counterparty": "Recibiste un yapeo de S/ [\\d,.]+ de\\s+([A-ZÁÉÍÓÚÑa-z. ]{3,})",
+      "currency_default": "PEN"
+    },
+    {
+      "id": "card-consumo",
+      "comment": "Card purchase alerts of Interbank, BCP, Pichincha and Pibank: 'consumo ... S/ 24.90'",
+      "sender": "interbank|bcp|pichincha|pibank",
+      "kind": "expense",
+      "amount": "(?:Monto|consumo)[^\\n]{0,40}?(?:S/\\.?|PEN)\\s*([\\d,]+(?:\\.\\d+)?)",
+      "currency_default": "PEN"
+    }
+  ]
+}

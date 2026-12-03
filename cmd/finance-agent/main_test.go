@@ -27,6 +27,23 @@ func setBaseEnv(t *testing.T, dataDir string) {
 	t.Setenv("FINANCE_AGENT_LLM_BASE_URL", "")
 	t.Setenv("FINANCE_AGENT_LLM_API_KEY", "")
 	t.Setenv("FINANCE_AGENT_LLM_MODEL", "")
+	t.Setenv("FINANCE_AGENT_DEDUP_WINDOW_MINUTES", "")
+}
+
+// chdirFormats makes a temporary working directory holding a copy of the
+// repository's shipped formats.json, which analyze requires, and returns it.
+func chdirFormats(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "formats.json"))
+	if err != nil {
+		t.Fatalf("read shipped formats.json: %v", err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "formats.json"), data, 0o600); err != nil {
+		t.Fatalf("write %s/formats.json: %v", dir, err)
+	}
+	t.Chdir(dir)
+	return dir
 }
 
 // fakeLLMServer serves an OpenAI-compatible chat-completions endpoint that
@@ -170,6 +187,7 @@ func TestAnalyzeRequiresLLMEnv(t *testing.T) {
 func TestAnalyzeWritesTransactionsCSV(t *testing.T) {
 	dataDir := t.TempDir()
 	setBaseEnv(t, dataDir)
+	chdirFormats(t)
 	if err := store.New(dataDir).SaveMessages(financialMessages()); err != nil {
 		t.Fatalf("SaveMessages() error = %v", err)
 	}
@@ -231,6 +249,7 @@ func TestAnalyzeWritesTransactionsCSV(t *testing.T) {
 func TestAnalyzeReportsNotTransactions(t *testing.T) {
 	dataDir := t.TempDir()
 	setBaseEnv(t, dataDir)
+	chdirFormats(t)
 
 	messages := []store.Message{
 		{
@@ -268,8 +287,10 @@ func TestAnalyzeReportsNotTransactions(t *testing.T) {
 	if err := run([]string{"analyze"}, &stdout, &stderr); err != nil {
 		t.Fatalf("run(analyze) error = %v, stderr = %q", err, stderr.String())
 	}
-	if got := atomic.LoadInt32(&calls); got != 2 {
-		t.Fatalf("LLM calls = %d, want 2", got)
+	// The Yapeaste body is read by formats.json before the model is asked, so
+	// only the promotional email reaches the fake LLM server.
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("LLM calls = %d, want 1 (the Yapeaste email is deterministic)", got)
 	}
 	out := stdout.String()
 	for _, want := range []string{
@@ -324,6 +345,7 @@ func TestAnalyzeReportsNotTransactions(t *testing.T) {
 func TestAnalyzeLimit(t *testing.T) {
 	dataDir := t.TempDir()
 	setBaseEnv(t, dataDir)
+	chdirFormats(t)
 	if err := store.New(dataDir).SaveMessages(financialMessages()); err != nil {
 		t.Fatalf("SaveMessages() error = %v", err)
 	}
@@ -348,6 +370,7 @@ func TestAnalyzeLimit(t *testing.T) {
 func TestAnalyzeEmptyStore(t *testing.T) {
 	dataDir := t.TempDir()
 	setBaseEnv(t, dataDir)
+	chdirFormats(t)
 
 	var calls int32
 	srv := fakeLLMServer(t, &calls, `{}`)

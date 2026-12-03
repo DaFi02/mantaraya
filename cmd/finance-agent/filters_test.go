@@ -160,8 +160,7 @@ func capturingLLMServer(t *testing.T, content string) (*httptest.Server, func() 
 func TestAnalyzeAppliesFilters(t *testing.T) {
 	dataDir := t.TempDir()
 	setBaseEnv(t, dataDir)
-	dir := t.TempDir()
-	t.Chdir(dir)
+	dir := chdirFormats(t)
 	writeFilters(t, dir, `{"exclude_senders":["bcp.com.pe"],"include_senders":["github.com"]}`)
 	if err := store.New(dataDir).SaveMessages(financialMessages()); err != nil {
 		t.Fatalf("SaveMessages() error = %v", err)

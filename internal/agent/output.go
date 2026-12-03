@@ -21,7 +21,15 @@ var csvHeader = []string{
 	"category",
 	"source",
 	"confidence",
+	"internal_transfer",
+	"duplicate_of",
+	"format_id",
 }
+
+// legacyCSVHeader is the 11-column layout written before the internal-transfer,
+// duplicate and format columns existed. ReadCSV still accepts it, so an existing
+// data/transactions.csv keeps loading with the new columns at their zero value.
+var legacyCSVHeader = csvHeader[:11]
 
 // WriteCSV writes the header row followed by one row per transaction.
 // Dates are RFC 3339 and confidence has two decimals, both easy to parse from a
@@ -44,6 +52,9 @@ func WriteCSV(w io.Writer, txs []Transaction) error {
 			tx.Category,
 			tx.Source,
 			strconv.FormatFloat(tx.Confidence, 'f', 2, 64),
+			strconv.FormatBool(tx.InternalTransfer),
+			tx.DuplicateOf,
+			tx.FormatID,
 		}
 		if err := cw.Write(record); err != nil {
 			return err

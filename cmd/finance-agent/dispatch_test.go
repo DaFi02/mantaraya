@@ -155,6 +155,7 @@ func TestAuthFlatCredentials(t *testing.T) {
 func TestEndToEndAnalyzeThenReport(t *testing.T) {
 	dataDir := t.TempDir()
 	setBaseEnv(t, dataDir)
+	chdirFormats(t)
 	if err := store.New(dataDir).SaveMessages(financialMessages()); err != nil {
 		t.Fatalf("SaveMessages() error = %v", err)
 	}

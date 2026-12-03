@@ -3,10 +3,12 @@
 `finance-agent` connects to a Gmail account over OAuth2, finds Yape/Plin and
 Peruvian-bank income/expense notification emails from the last N months
 (`FINANCE_AGENT_MONTHS`, default 2), extracts one structured transaction per
-email with an OpenAI-compatible LLM, and writes two artifacts that a future
-dashboard can consume: `data/transactions.csv` (one stable CSV row per
-transaction) and `data/report.md`, an ordered Markdown report grouped by
-month, category and source.
+email - with the data-driven regex registry in `formats.json` first, and an
+OpenAI-compatible LLM only for the emails it cannot read - and writes two
+artifacts that a future dashboard can consume: `data/transactions.csv` (one
+stable CSV row per transaction) and `data/report.md`, an ordered Markdown
+report grouped by month, category and source, with net-expense totals that
+leave internal transfers and duplicates out.
 
 The tool is a small Go CLI with six subcommands: `auth`, `fetch`, `senders`,
 `analyze`, `report` and `serve`. Everything it keeps on disk lives under the
@@ -80,6 +82,7 @@ if present and exported variables win.
 | `FINANCE_AGENT_LLM_BASE_URL` | (none) | OpenAI-compatible API root, e.g. `https://api.example.com/v1`. Required by `analyze`. |
 | `FINANCE_AGENT_LLM_API_KEY` | (none) | Bearer token sent as `Authorization: Bearer ...`. Optional, so keyless local servers work. |
 | `FINANCE_AGENT_LLM_MODEL` | (none) | Chat model name, e.g. `gpt-4o-mini`. Required by `analyze`. |
+| `FINANCE_AGENT_DEDUP_WINDOW_MINUTES` | `10` | Duplicate window of `analyze`: a movement with the same amount, currency and counterparty inside this many minutes of an earlier one is flagged duplicate. |
 | `FINANCE_AGENT_WEB_ADDR` | `:8080` | Listen address of `serve`; the `-addr` flag overrides it. |
 
 `auth`, `fetch`, `report` and `serve` never read the LLM settings, so they keep
@@ -138,23 +141,37 @@ go run ./cmd/finance-agent fetch -max-results 50
 
 `analyze` keeps the stored emails that look like banking or payment
 notifications (Yape, Plin, BCP, BBVA, Interbank, Scotiabank, transfers,
-receipts and similar keywords in sender or subject), sends each one to the LLM
-and writes `data/transactions.csv`. `-limit N` caps how many financial emails
-are sent:
+receipts and similar keywords in sender or subject) and writes
+`data/transactions.csv`. Extraction is regex-first: the entry of `formats.json`
+that matches the email's sender and body produces the transaction with no model
+call (confidence 0.98 and the entry ID in `format_id`), and only the unmatched
+emails are sent to the LLM. `-limit N` caps how many financial emails are
+extracted:
 
 ```text
 analyzed 137 of 137 emails
 income: 3 transactions, sum 485000 cents
 expense: 42 transactions, sum 127350 cents
 unknown: 2 transactions
+internal transfers: 27 transactions
+duplicates: 4 transactions
 saved 47 transactions to data/transactions.csv
 ```
+
+After extraction the command also flags the movements between your own accounts
+(`internal transfers`) and the repeated ones (`duplicates`); see
+[Format registry](#format-registry-formatsjson) for the rules.
 
 The CSV header is stable for the future dashboard:
 
 ```text
-id,email_from,email_subject,email_date,direction,amount_cents,currency,counterparty,category,source,confidence
+id,email_from,email_subject,email_date,direction,amount_cents,currency,counterparty,category,source,confidence,internal_transfer,duplicate_of,format_id
 ```
+
+`internal_transfer` is `true`/`false`, `duplicate_of` holds the ID of the row it
+repeats (empty otherwise) and `format_id` names the `formats.json` entry that
+extracted it (empty for the LLM fallback). A CSV written by an older version -
+the first eleven columns - still reads back with the three new columns empty.
 
 `report` reads that CSV and writes `data/report.md`, printing the same Markdown
 to stdout. The report is deterministic: months newest first, categories by
@@ -175,6 +192,8 @@ Generado: 2024-06-01T12:00:00Z
 | Total gastos | S/ 1273.50 |
 | Sin clasificar | 2 |
 | Baja confianza (revisar) | 1 |
+Transferencias internas: 2 (S/ 120.00) — no cuentan
+Duplicados: 1 (S/ 25.00)
 
 ## 2024-05
 
@@ -182,6 +201,7 @@ Generado: 2024-06-01T12:00:00Z
 
 | Fecha | Fuente | Tipo | Contraparte | Monto | Moneda |
 | --- | --- | --- | --- | --- | --- |
+| 2024-05-01 | yape | expense (interna) | Diego Andia | S/ 100.00 | PEN |
 | 2024-05-01 | yape | expense | Juan Perez | S/ 25.00 | PEN |
 
 ## Fuentes
@@ -210,7 +230,8 @@ stored email keeps the current banking/payment keyword behaviour.
 ```json
 {
   "exclude_senders": ["newsletter", "github.com", "promociones@tienda"],
-  "include_senders": ["notificaciones@yape.pe", "alertas@bcp.com.pe"]
+  "include_senders": ["notificaciones@yape.pe", "alertas@bcp.com.pe"],
+  "my_identifiers": ["andia"]
 }
 ```
 
@@ -228,6 +249,12 @@ the precedence is:
 An entry that trims to an empty string is ignored, so it cannot exclude every
 sender. A malformed `filters.json` stops the command with an error naming the
 file instead of being silently ignored.
+
+`my_identifiers` holds substrings of your own names. `analyze` marks a movement
+as an internal transfer when its counterparty or the email subject contains one
+of them (case-insensitive and accent-insensitive, so `andia` matches
+`Diego Paolo Andia F`). The list defaults to `["andia"]` when the file or the
+field is missing; an explicit empty list `[]` disables the name check.
 
 Run `senders` to see the stored senders, how many emails each one sent, and the
 decision the current filters make (`excluded`, `included`, `heuristic` or `no`):
@@ -260,12 +287,91 @@ non-financial sender into the LLM batch:
 analyzed 41 of 55 emails (8 skipped by filters)
 ```
 
+## Format registry (formats.json)
+
+`formats.json` lives next to the binary's working directory and is required by
+`analyze`: when it is missing or malformed the command stops with an error that
+names the file. It is the parametric half of the extraction - a new bank or
+payment channel is a JSON entry, not a code change:
+
+```json
+{
+  "own_account_markers": ["cuenta simple propia", "propio", "mi numero"],
+  "formats": [
+    {
+      "id": "yape-yapeaste",
+      "comment": "Yape outgoing: 'Yapeaste S/ 120.00 a Maria Torres'",
+      "sender": "yape",
+      "kind": "expense",
+      "amount": "Yapeaste\\s*(?:S/\\.?|PEN)?\\s*([\\d,]+(?:\\.\\d+)?)",
+      "counterparty": "Yapeaste[^\\n]*?a\\s+([A-ZÁÉÍÓÚÑa-z. ]{3,})",
+      "currency_default": "PEN"
+    }
+  ]
+}
+```
+
+Every pattern is a Go regular expression matched case-insensitively:
+
+| Key | Meaning |
+| --- | --- |
+| `id` | Name of the format, written to the `format_id` CSV column. Required and unique by convention. |
+| `comment` | Free text that documents the wording the entry reads. Write it for the next person. |
+| `sender` | Pattern matched against the email `From`. Required. |
+| `kind` | `expense` or `income`. Required. |
+| `amount` | Pattern whose **first capture group** is the amount. Commas are thousands separators (`S/ 1,234.56`), `S/`, `S/.`, `PEN` means PEN, and `US$`/`USD` means USD. Required. |
+| `counterparty` | Optional pattern whose first capture group is the other party. When present it must match too. |
+| `direction` | Optional body pattern that must also match, e.g. `Destino\s+Plin`, to tell one destination from another. |
+| `currency_default` | Currency used when the amount carries no symbol. Default `PEN`. |
+
+The entries are tried in file order and the **first match wins**. A match
+produces the transaction directly: `direction` comes from `kind`, the amount
+from the capture group, the counterparty from its capture group, and the
+confidence is 0.98 because the registry read the fields itself. An email no
+entry matches falls back to the LLM, and an email neither reads keeps the
+`unknown` direction.
+
+### Adding a bank
+
+1. Run `finance-agent fetch` and find one notification of the new bank in
+   `data/messages.json`, or read the notification's text in your mail client.
+2. Add one entry to `formats.json`: keep the examples above as a template, and
+   put the exact wording you saw in `comment`.
+3. Pick `sender` (part of the `From` address), `kind`, an `amount` pattern with
+   one capture group, and optionally `counterparty` and a `direction` guard.
+4. Run `finance-agent analyze` again. Emails of the new bank are now extracted
+   without any model call; only the rest reaches the LLM.
+
+A broken entry (missing `id`, an invalid regex, no capture group) stops
+`analyze` with an error naming the file and the entry, so a registry mistake
+never produces half-read transactions.
+
+### Internal transfers and duplicates
+
+Two post-extraction rules keep the report honest about the user's real spending:
+
+- **Internal transfers.** A movement is marked `internal_transfer=true` when its
+  counterparty or the email subject contains one of `filters.json`'s
+  `my_identifiers`, or when the email body contains one of `formats.json`'s
+  `own_account_markers` (e.g. `cuenta simple propia`). Moving money between your
+  own accounts is not an expense.
+- **Duplicates.** Two movements with the same amount, currency and normalized
+  counterparty (casing, accents and spacing ignored) within
+  `FINANCE_AGENT_DEDUP_WINDOW_MINUTES` (default 10) are a duplicate pair: the
+  earlier one is the original and every later one gets its ID in
+  `duplicate_of`. Both rows are kept so the data stays auditable.
+
+The Markdown report and the web view leave both groups out of the income and
+expense totals, report them on their own lines/cards, and mark their rows
+`(interna)`/`(dup)` (or with an `internal`/`duplicate` badge on the web page).
+
 ## Running the web view
 
 `serve` starts a local, read-only HTML page built from `data/transactions.csv`:
 summary cards with the transaction count, the income and expense counts and
 totals per currency, and a table of every transaction sorted by date, newest
-first. It uses only the Go standard library, reads the CSV fresh on every
+first. Internal transfers and duplicates are listed with an `internal` or
+`duplicate` badge, and their amounts stay out of the income and expense totals. It uses only the Go standard library, reads the CSV fresh on every
 request (rerun `analyze` and reload the page), and shows a friendly "No
 transactions yet - run analyze" page when there is no data instead of an error.
 

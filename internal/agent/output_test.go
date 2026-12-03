@@ -57,6 +57,7 @@ func TestWriteCSV(t *testing.T) {
 	wantHeader := []string{
 		"id", "email_from", "email_subject", "email_date", "direction",
 		"amount_cents", "currency", "counterparty", "category", "source", "confidence",
+		"internal_transfer", "duplicate_of", "format_id",
 	}
 	if len(records[0]) != len(wantHeader) {
 		t.Fatalf("header = %v, want %v", records[0], wantHeader)
@@ -70,6 +71,7 @@ func TestWriteCSV(t *testing.T) {
 	wantRow := []string{
 		"tx-1", "notificaciones@yape.pe", "Yape: pagaste S/ 25.00 a PERES, JUAN",
 		"2024-05-01T10:30:00Z", "expense", "2500", "PEN", "Juan Perez", "transfer", "yape", "0.90",
+		"false", "", "",
 	}
 	if len(records[1]) != len(wantRow) {
 		t.Fatalf("row = %v, want %v", records[1], wantRow)
