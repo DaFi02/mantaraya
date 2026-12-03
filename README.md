@@ -45,7 +45,9 @@ the app can read mail and cannot modify, send or delete anything.
 
 ### 2. Environment variables
 
-All settings come from the environment; there is no config file.
+All settings come from the environment; there is no config file. Copy
+`env.example` to `.env`, or export the variables; `.env` is loaded automatically
+if present and exported variables win.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

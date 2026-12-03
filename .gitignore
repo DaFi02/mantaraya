@@ -3,5 +3,8 @@ data/
 credentials.json
 token.json
 
+# Local environment file (copy env.example).
+.env
+
 # Built binary.
 /finance-agent

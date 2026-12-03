@@ -3,6 +3,7 @@ module finance-agent
 go 1.27.4
 
 require (
+	github.com/joho/godotenv v1.5.1
 	golang.org/x/oauth2 v0.38.0
 	google.golang.org/api v0.317.0
 )

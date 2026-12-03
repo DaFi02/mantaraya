@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/joho/godotenv"
+
 	"finance-agent/internal/agent"
 	"finance-agent/internal/config"
 	"finance-agent/internal/gmail"
@@ -43,6 +45,7 @@ Environment:
   FINANCE_AGENT_LLM_BASE_URL       OpenAI-compatible API root, e.g. https://host/v1 (required by analyze)
   FINANCE_AGENT_LLM_API_KEY        bearer token for the LLM API
   FINANCE_AGENT_LLM_MODEL          model name for chat completions
+  .env in the current directory is loaded if present; exported env vars win.
 
 Run "finance-agent <command> -h" for command flags.
 `
@@ -57,6 +60,10 @@ func main() {
 // run dispatches a subcommand. It is the single entry point used by main and
 // by tests.
 func run(args []string, stdout, stderr io.Writer) error {
+	if err := loadDotEnv(); err != nil {
+		return err
+	}
+
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usageText)
 		return errors.New("no command given")
@@ -73,6 +80,25 @@ func run(args []string, stdout, stderr io.Writer) error {
 
 	fmt.Fprint(stderr, usageText)
 	return fmt.Errorf("unknown command %q", cmd)
+}
+
+// dotEnvFile is the environment file read from the current working directory.
+const dotEnvFile = ".env"
+
+// loadDotEnv loads .env from the current working directory before any command
+// reads its configuration. Exported variables win over the file values and a
+// missing file is not an error, so running without a .env stays silent.
+func loadDotEnv() error {
+	if _, err := os.Stat(dotEnvFile); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("load %s: %w", dotEnvFile, err)
+	}
+	if err := godotenv.Load(dotEnvFile); err != nil {
+		return fmt.Errorf("load %s: %w", dotEnvFile, err)
+	}
+	return nil
 }
 
 func runCommand(name string, args []string, stdout, stderr io.Writer) error {
