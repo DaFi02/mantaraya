@@ -1,0 +1,250 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"finance-agent/internal/llm"
+	"finance-agent/internal/store"
+)
+
+// Transaction directions understood by the report.
+const (
+	// DirectionIncome is money coming in.
+	DirectionIncome = "income"
+	// DirectionExpense is money going out.
+	DirectionExpense = "expense"
+	// DirectionUnknown is used when the model could not classify the email.
+	DirectionUnknown = "unknown"
+)
+
+// DefaultCurrency is assumed when the model does not report one.
+const DefaultCurrency = "PEN"
+
+// maxBodyChars bounds how much email body is sent to the model per message.
+const maxBodyChars = 4000
+
+// ChatClient is the narrow slice of an OpenAI-compatible client the agent
+// needs. llm.Client satisfies it; tests inject a stub.
+type ChatClient interface {
+	ChatCompletion(ctx context.Context, req llm.ChatRequest) (*llm.ChatResponse, error)
+}
+
+var _ ChatClient = (*llm.Client)(nil)
+
+// Transaction is one email classified as a money movement.
+type Transaction struct {
+	// ID is a stable identifier for the dashboard.
+	ID string
+	// EmailID is the source message ID from the store.
+	EmailID string
+	// EmailFrom is the sender of the source message.
+	EmailFrom string
+	// EmailSubject is the subject of the source message.
+	EmailSubject string
+	// EmailDate is the date of the source message.
+	EmailDate time.Time
+	// Direction is one of DirectionIncome, DirectionExpense or DirectionUnknown.
+	Direction string
+	// AmountCents is the amount in minor units; 0 when unknown.
+	AmountCents int64
+	// Currency is the ISO currency code, DefaultCurrency when unknown.
+	Currency string
+	// Counterparty is the other party of the movement.
+	Counterparty string
+	// Category is the spending category, e.g. transfer, food, salary.
+	Category string
+	// Source is the detected channel: yape, plin, bank or other.
+	Source string
+	// Confidence is the model's self-reported certainty in [0, 1].
+	Confidence float64
+	// RawEvidence is the trimmed model output the transaction was built from.
+	RawEvidence string
+}
+
+// extraction is the JSON object the model is asked to return per email.
+type extraction struct {
+	Direction    string  `json:"direction"`
+	AmountCents  int64   `json:"amount_cents"`
+	Currency     string  `json:"currency"`
+	Counterparty string  `json:"counterparty"`
+	Category     string  `json:"category"`
+	Source       string  `json:"source"`
+	Confidence   float64 `json:"confidence"`
+}
+
+const systemPrompt = `You extract personal finance transactions from Peruvian banking and payment notification emails (Yape, Plin, banks).
+Respond ONLY with a JSON object, no markdown fences, no extra text.
+The JSON object has exactly these keys:
+  "direction": "income", "expense" or "unknown"
+  "amount_cents": integer amount in cents without currency symbol, 0 when unknown
+  "currency": ISO code such as "PEN" or "USD", "PEN" when unknown
+  "counterparty": name of the other party, "" when unknown
+  "category": one of "transfer", "food", "transport", "utilities", "salary", "other"
+  "source": one of "yape", "plin", "bank", "other"
+  "confidence": number between 0 and 1`
+
+// Analyze classifies messages one by one, in order, with one LLM call each.
+//
+// A message the model cannot handle (transport error, empty completion,
+// unparseable output) yields a Transaction with Direction unknown and
+// Confidence 0; it never aborts the batch. The returned error is reserved for
+// programming errors such as a nil client.
+func Analyze(ctx context.Context, client ChatClient, messages []store.Message) ([]Transaction, error) {
+	if client == nil {
+		return nil, errors.New("agent: nil LLM client")
+	}
+
+	// Sequential on purpose: the batch is small and a single shared API key is
+	// better served without concurrency pressure.
+	txs := make([]Transaction, 0, len(messages))
+	for _, msg := range messages {
+		txs = append(txs, analyzeMessage(ctx, client, msg))
+	}
+	return txs, nil
+}
+
+// analyzeMessage turns one email into a Transaction, degrading to an unknown
+// transaction instead of returning an error.
+func analyzeMessage(ctx context.Context, client ChatClient, msg store.Message) Transaction {
+	tx := Transaction{
+		ID:           "tx-" + msg.ID,
+		EmailID:      msg.ID,
+		EmailFrom:    msg.From,
+		EmailSubject: msg.Subject,
+		EmailDate:    msg.Date,
+		Direction:    DirectionUnknown,
+		Currency:     DefaultCurrency,
+		Category:     "other",
+		Source:       "other",
+	}
+
+	resp, err := client.ChatCompletion(ctx, llm.ChatRequest{
+		Messages: []llm.ChatMessage{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: userPrompt(msg)},
+		},
+	})
+	if err != nil {
+		return tx
+	}
+	content, err := firstContent(resp)
+	if err != nil {
+		return tx
+	}
+	tx.RawEvidence = strings.TrimSpace(content)
+
+	extracted, err := parseExtraction(content)
+	if err != nil {
+		return tx
+	}
+
+	tx.Direction = normalizeDirection(extracted.Direction)
+	tx.AmountCents = absolute(extracted.AmountCents)
+	tx.Currency = normalizeCurrency(extracted.Currency)
+	tx.Counterparty = strings.TrimSpace(extracted.Counterparty)
+	tx.Category = normalizeLabel(extracted.Category, "other")
+	tx.Source = normalizeLabel(extracted.Source, "other")
+	tx.Confidence = clampConfidence(extracted.Confidence)
+	return tx
+}
+
+// userPrompt renders one email as the user turn of the conversation.
+func userPrompt(msg store.Message) string {
+	body := string([]rune(msg.BodyText))
+	if len(body) > maxBodyChars {
+		body = body[:maxBodyChars]
+	}
+	return fmt.Sprintf("From: %s\nSubject: %s\nDate: %s\n\nBody:\n%s\n\nReturn the JSON object now.",
+		msg.From, msg.Subject, msg.Date.Format(time.RFC3339), body)
+}
+
+// firstContent returns the text of the first completion choice.
+func firstContent(resp *llm.ChatResponse) (string, error) {
+	if resp == nil || len(resp.Choices) == 0 {
+		return "", errors.New("agent: empty completion")
+	}
+	content := resp.Choices[0].Message.Content
+	if strings.TrimSpace(content) == "" {
+		return "", errors.New("agent: empty completion content")
+	}
+	return content, nil
+}
+
+// parseExtraction decodes the model output, tolerating markdown fences even
+// though the prompt asks for none.
+func parseExtraction(raw string) (extraction, error) {
+	var out extraction
+	if err := json.Unmarshal([]byte(trimFences(raw)), &out); err != nil {
+		return extraction{}, fmt.Errorf("agent: decode model output: %w", err)
+	}
+	return out, nil
+}
+
+// trimFences strips a leading ```/```json line and a trailing ``` fence.
+func trimFences(s string) string {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "```") {
+		return s
+	}
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[i+1:]
+	} else {
+		s = strings.TrimPrefix(s, "```")
+	}
+	s = strings.TrimSpace(s)
+	s = strings.TrimSuffix(s, "```")
+	return strings.TrimSpace(s)
+}
+
+// normalizeDirection maps the model's answer onto the supported directions.
+func normalizeDirection(raw string) string {
+	switch normalizeLabel(raw, "") {
+	case DirectionIncome:
+		return DirectionIncome
+	case DirectionExpense:
+		return DirectionExpense
+	}
+	return DirectionUnknown
+}
+
+// normalizeCurrency upper-cases the code and falls back to DefaultCurrency.
+func normalizeCurrency(raw string) string {
+	code := strings.ToUpper(strings.TrimSpace(raw))
+	if code == "" {
+		return DefaultCurrency
+	}
+	return code
+}
+
+// normalizeLabel lower-cases a free-form label and applies a fallback.
+func normalizeLabel(raw, fallback string) string {
+	label := strings.ToLower(strings.TrimSpace(raw))
+	if label == "" {
+		return fallback
+	}
+	return label
+}
+
+// absolute makes the amount non-negative: the direction carries the sign.
+func absolute(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// clampConfidence keeps the model's certainty inside [0, 1].
+func clampConfidence(v float64) float64 {
+	switch {
+	case v < 0:
+		return 0
+	case v > 1:
+		return 1
+	}
+	return v
+}

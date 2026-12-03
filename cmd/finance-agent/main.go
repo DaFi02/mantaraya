@@ -9,10 +9,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
+	"finance-agent/internal/agent"
 	"finance-agent/internal/config"
 	"finance-agent/internal/gmail"
+	"finance-agent/internal/llm"
 	"finance-agent/internal/store"
 )
 
@@ -25,7 +29,9 @@ Commands:
   auth     authorize Gmail via OAuth2 and save the token
   fetch    fetch recent banking/expense emails into the local store
            (-max-results N caps how many messages are fetched, 0 = no limit)
-  analyze  classify stored emails with the OpenAI-compatible LLM
+  analyze  classify the stored banking/expense emails with the
+           OpenAI-compatible LLM and save data/transactions.csv
+           (-limit N caps how many financial emails are analyzed, 0 = all)
   report   write the Markdown + CSV report from classified transactions
 
 Environment:
@@ -76,8 +82,12 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) error {
 		fs.PrintDefaults()
 	}
 	var maxResults int64
+	var limit int
 	if name == "fetch" {
 		fs.Int64Var(&maxResults, "max-results", 0, "maximum number of messages to fetch, 0 = no limit")
+	}
+	if name == "analyze" {
+		fs.IntVar(&limit, "limit", 0, "maximum number of financial emails to analyze, 0 = all")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -100,6 +110,8 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) error {
 		return runAuth(cfg, stdout)
 	case "fetch":
 		return runFetch(cfg, maxResults, stdout)
+	case "analyze":
+		return runAnalyze(cfg, limit, stdout)
 	}
 
 	return fmt.Errorf("%s: not implemented yet", name)
@@ -134,4 +146,91 @@ func runFetch(cfg config.Config, maxResults int64, stdout io.Writer) error {
 
 	fmt.Fprintf(stdout, "fetched %d messages\n", len(messages))
 	return nil
+}
+
+// runAnalyze filters the stored messages down to the financial ones, asks the
+// LLM to classify each of them and saves the transactions as CSV.
+func runAnalyze(cfg config.Config, limit int, stdout io.Writer) error {
+	if strings.TrimSpace(cfg.LLMBaseURL) == "" {
+		return errors.New("analyze: FINANCE_AGENT_LLM_BASE_URL is required (OpenAI-compatible API root, e.g. https://host/v1)")
+	}
+	if strings.TrimSpace(cfg.LLMModel) == "" {
+		return errors.New("analyze: FINANCE_AGENT_LLM_MODEL is required (chat model name, e.g. gpt-4o-mini)")
+	}
+	client, err := llm.New(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel)
+	if err != nil {
+		return fmt.Errorf("analyze: %w", err)
+	}
+
+	messages, err := store.New(cfg.DataDir).LoadMessages()
+	if err != nil {
+		return fmt.Errorf("analyze: %w", err)
+	}
+
+	financial := make([]store.Message, 0, len(messages))
+	for _, msg := range messages {
+		if agent.DefaultTopUpCriteria(msg) {
+			financial = append(financial, msg)
+		}
+	}
+	if limit > 0 && len(financial) > limit {
+		financial = financial[:limit]
+	}
+
+	txs, err := agent.Analyze(context.Background(), client, financial)
+	if err != nil {
+		return fmt.Errorf("analyze: %w", err)
+	}
+
+	path := filepath.Join(cfg.DataDir, "transactions.csv")
+	if err := saveTransactions(path, txs); err != nil {
+		return fmt.Errorf("analyze: %w", err)
+	}
+	printSummary(stdout, len(messages), len(financial), txs, path)
+	return nil
+}
+
+// saveTransactions writes the CSV under the data dir, creating it if needed.
+func saveTransactions(path string, txs []agent.Transaction) (err error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create data dir %s: %w", dir, err)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return fmt.Errorf("create %s: %w", path, err)
+	}
+	defer func() {
+		if closeErr := f.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close %s: %w", path, closeErr)
+		}
+	}()
+	if err := agent.WriteCSV(f, txs); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}
+
+// printSummary reports the analyzed counts and the income/expense totals.
+func printSummary(w io.Writer, total, analyzed int, txs []agent.Transaction, path string) {
+	var incomeCount, expenseCount, unknownCount int
+	var incomeSum, expenseSum int64
+	for _, tx := range txs {
+		switch tx.Direction {
+		case agent.DirectionIncome:
+			incomeCount++
+			incomeSum += tx.AmountCents
+		case agent.DirectionExpense:
+			expenseCount++
+			expenseSum += tx.AmountCents
+		default:
+			unknownCount++
+		}
+	}
+
+	fmt.Fprintf(w, "analyzed %d of %d emails\n", analyzed, total)
+	fmt.Fprintf(w, "income: %d transactions, sum %d cents\n", incomeCount, incomeSum)
+	fmt.Fprintf(w, "expense: %d transactions, sum %d cents\n", expenseCount, expenseSum)
+	fmt.Fprintf(w, "unknown: %d transactions\n", unknownCount)
+	fmt.Fprintf(w, "saved %d transactions to %s\n", len(txs), path)
 }
