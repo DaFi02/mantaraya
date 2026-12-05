@@ -115,16 +115,11 @@ func ConnectRedirectURI(req *http.Request) (string, error) {
 // connectScheme returns the scheme the browser used to reach the server, read
 // from the headers the HTTPS proxies in front of it add. The rules apply in
 // precedence order and the first header that speaks decides, so a proxy that
-// sends more than one convention cannot be overruled by a later one.
+// sends more than one convention cannot be overruled by a later one. A
+// TLS-terminator affirmation of https wins over X-Forwarded-Proto: the hop that
+// sets X-Forwarded-Proto describes the last internal hop, not the visitor
+// scheme, while Cloudflare's Cf-Visitor describes the visitor's real scheme.
 func connectScheme(header http.Header) string {
-	// X-Forwarded-Proto is the de-facto standard of reverse proxies (nginx,
-	// HAProxy, Traefik): the scheme the browser itself used.
-	if proto := firstHeaderValue(header.Get("X-Forwarded-Proto")); proto != "" {
-		switch strings.ToLower(proto) {
-		case "http", "https":
-			return strings.ToLower(proto)
-		}
-	}
 	// X-Forwarded-Ssl: on is Cloudflare's and other TLS terminators' marker for
 	// a request that arrived over TLS. Cloudflare does not forward
 	// X-Forwarded-Proto, so it is often the only scheme signal on the request.
@@ -142,6 +137,14 @@ func connectScheme(header http.Header) string {
 	// "http", which separates it from any other scheme Cloudflare reports.
 	if visitor := header.Get("Cf-Visitor"); strings.Contains(visitor, "https") && !strings.Contains(visitor, `http"`) {
 		return "https"
+	}
+	// No TLS terminator affirms https, so the de-facto standard of reverse
+	// proxies (nginx, HAProxy, Traefik) decides: the scheme of the last hop.
+	if proto := firstHeaderValue(header.Get("X-Forwarded-Proto")); proto != "" {
+		switch strings.ToLower(proto) {
+		case "http", "https":
+			return strings.ToLower(proto)
+		}
 	}
 	// No forwarded header carries a scheme: the deployed server is reached over
 	// TLS, so the browser used https.

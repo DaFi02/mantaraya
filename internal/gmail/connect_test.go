@@ -169,7 +169,7 @@ func TestConnectURLDerivesRedirectURI(t *testing.T) {
 			want:    "https://gastos.example.com/connect/callback",
 		},
 		{
-			name:   "forwarded proto wins over the other proxy headers",
+			name:   "tls terminator affirmation wins over forwarded proto",
 			target: "http://127.0.0.1:8080/connect",
 			headers: map[string]string{
 				"X-Forwarded-Proto": "http",
@@ -177,7 +177,17 @@ func TestConnectURLDerivesRedirectURI(t *testing.T) {
 				"Cf-Visitor":        `{"scheme":"https"}`,
 				"X-Forwarded-Host":  "gastos.example.com",
 			},
-			want: "http://gastos.example.com/connect/callback",
+			want: "https://gastos.example.com/connect/callback",
+		},
+		{
+			name:   "cf visitor https beats xfp http",
+			target: "http://127.0.0.1:8080/connect",
+			headers: map[string]string{
+				"X-Forwarded-Proto": "http",
+				"Cf-Visitor":        `{"scheme":"https"}`,
+				"X-Forwarded-Host":  "gastos.example.com",
+			},
+			want: "https://gastos.example.com/connect/callback",
 		},
 	}
 
