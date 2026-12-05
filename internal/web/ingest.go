@@ -210,6 +210,10 @@ func (h *ingestHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The store changed: wake the open page through the event stream. A dup
+	// returned above never reaches this point, so only real writes reload it.
+	BumpVersion()
+
 	writeIngestJSON(w, http.StatusOK, ingestSuccess{OK: true})
 }
 
@@ -438,12 +442,13 @@ func (l *rateLimiter) evictOldestLocked() {
 	delete(l.buckets, oldestIP)
 }
 
-// NewMux combines the web view and the notification webhook on one handler
-// and one port. The web view keeps serving every other path, so the existing
-// read-only page is unchanged.
+// NewMux combines the web view, the notification webhook and the event stream
+// on one handler and one port. The web view keeps serving every other path, so
+// the existing read-only page is unchanged.
 func NewMux(page, ingest http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/", page)
 	mux.Handle("POST "+IngestPath, ingest)
+	mux.Handle("GET "+EventsPath, EventsHandler())
 	return mux
 }

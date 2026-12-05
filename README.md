@@ -85,6 +85,8 @@ if present and exported variables win.
 | `FINANCE_AGENT_DEDUP_WINDOW_MINUTES` | `10` | Duplicate window of `analyze`: a movement with the same amount, currency and counterparty inside this many minutes of an earlier one is flagged duplicate. |
 | `FINANCE_AGENT_WEB_ADDR` | `:8080` | Listen address of `serve`; the `-addr` flag overrides it. |
 | `FINANCE_AGENT_INGEST_TOKEN` | (none) | Bearer token of the `POST /v1/notifications` webhook served by `serve`. Unset means the webhook answers `503` and is disabled; the web view keeps working. |
+| `FINANCE_AGENT_CRON_HOURS` | (none = off) | Hours between the Gmail scheduler ticks of `serve`, fractions allowed (`0.5` = every 30 minutes). `6` fetches and analyzes four times a day. `0` or unset leaves the scheduler off; see [Scheduler mode](#scheduler-mode-pull-based-gmail). |
+| `FINANCE_AGENT_CRON_MAX_RESULTS` | `200` | New messages one scheduler tick fetches at most, so a first tick on a large mailbox stays bounded. |
 
 `auth`, `fetch`, `report` and `serve` never read the LLM settings, so they keep
 working while the API details are unset. `analyze` fails fast and names the
@@ -372,11 +374,13 @@ expense totals, report them on their own lines/cards, and mark their rows
 and, on the same port, the Android notification webhook described in the next
 section. The page shows
 summary cards with the transaction count, the income and expense counts and
-totals per currency, and a table of every transaction sorted by date, newest
-first. Internal transfers and duplicates are listed with an `internal` or
-`duplicate` badge, and their amounts stay out of the income and expense totals. It uses only the Go standard library, reads the CSV fresh on every
-request (rerun `analyze` and reload the page), and shows a friendly "No
-transactions yet - run analyze" page when there is no data instead of an error.
+totals per currency, three dashboard sections (below), and a table of every
+transaction sorted by date, newest first. Internal transfers and duplicates are
+listed with an `internal` or `duplicate` badge, and their amounts stay out of the
+income and expense totals. It uses only the Go standard library, reads the CSV
+fresh on every request (rerun `analyze` and reload the page), and shows a
+friendly "No transactions yet - run analyze" page when there is no data instead
+of an error.
 
 ```sh
 finance-agent serve
@@ -390,6 +394,101 @@ FINANCE_AGENT_WEB_ADDR=:9000 finance-agent serve
 ```
 
 Press Ctrl-C to stop it.
+
+### Dashboard v2
+
+Three sections sit between the summary cards and the transaction table. All of
+them count **net expense**: internal transfers and duplicates are money that
+stayed in your own accounts, so they appear in no bar, no percentage and no
+month total. Amounts are listed in soles, the currency of the report; a USD
+expense in the activity window is reported on its own footnote line instead of
+being mixed into the bars.
+
+- **Actividad por día** - a pure-SVG horizontal bar chart of the net PEN expense
+  of each of the last 30 days (one row per day, so the days without a movement
+  are visible gaps). The bars are proportional to the tallest day of the window
+  and use one fixed color; no JavaScript is involved in drawing them.
+- **Por categoría** - the top 8 categories of the CSV ordered by net PEN expense,
+  each with the amount, its share of the total (e.g. `75.0%`) and a small bar of
+  the same proportion.
+- **Mes comparado** - a two-column table with the net PEN expense of the current
+  month and of the previous one, plus the signed percentage change (`+200.0%`,
+  `-50.0%`, or `n/a` when the previous month had no expense to compare with).
+
+The sections come from data the CSV already has; they are left out of the
+friendly empty page.
+
+### Live refresh (SSE)
+
+Every page holds a server-sent-events stream on `GET /events` (same port as the
+page). The endpoint answers `text/event-stream` with the current data version on
+connect, then waits. When the server writes new data it bumps that version and
+the stream answers one `refresh` event and closes; the browser's `EventSource`
+reconnects on its own and the page reloads, so an open tab follows the data
+without polling.
+
+The stream is a convenience, not a queue: it remembers at most eight pending
+changes and drops the signal of a slow or absent listener instead of delaying
+the write that produced it. Two writers of the serve process bump the version:
+
+- an accepted `POST /v1/notifications` (a duplicate answers `dup:true` and bumps
+  nothing), and
+- a finished scheduler tick that rewrote `transactions.csv`.
+
+`POST /v1/notifications` stays the realtime ingestion path: it is what makes a
+phone notification show up seconds later, while the scheduler only pulls mail
+every few hours. A `finance-agent analyze` run in another process cannot reach
+the running server, so its CSV is picked up on the next page load (or on any
+later ingest or tick event).
+
+## Scheduler mode (pull-based Gmail)
+
+Gmail has no webhook for ordinary accounts without a Pub/Sub push, so the tool
+pulls: `serve` can run the same fetch+analyze cycle as the CLI on a
+timer, inside the server process. It is off unless you ask for it.
+
+```sh
+FINANCE_AGENT_CRON_HOURS=6 finance-agent serve
+```
+
+`FINANCE_AGENT_CRON_HOURS` is the interval in hours and accepts fractions: `6`
+is the recommended value (a tick every six hours, four times a day), `0.5` runs
+every 30 minutes, and `0` or unset leaves the scheduler off. The first tick runs
+one interval after start, so a restart does not trigger an immediate fetch.
+
+One tick does exactly what the CLI steps do:
+
+1. Reads `filters.json` and `formats.json` (`formats.json` is required, and a
+   mistake in it is reported instead of ignored).
+2. Checks the Gmail files first. If the credentials file is missing or not
+   valid JSON, or the Google desktop-layout credentials have no readable token
+   file, it logs a `WARN scheduler: ...` line on stderr and skips the tick
+   instead of failing the server or opening an interactive login.
+3. Fetches the messages of the last `FINANCE_AGENT_MONTHS` months that the store
+   does not have yet, at most `FINANCE_AGENT_CRON_MAX_RESULTS` of them (default
+   200), and merges them into `data/messages.json`. The fetch is incremental and
+   resumable: stored message IDs are skipped, downloads are paced, and a Gmail
+   rate limit is retried with the same backoff as `fetch`. A tick interrupted
+   halfway keeps what it already stored and the next one continues from there.
+4. Runs the analysis exactly like `analyze`: `formats.json` first, the
+   OpenAI-compatible LLM only for the unmatched emails, then internal transfers
+   and duplicates flagged. Without `FINANCE_AGENT_LLM_BASE_URL` or
+   `FINANCE_AGENT_LLM_MODEL` the tick logs a warning and runs deterministic-only:
+   the registry emails are still extracted, the rest stay `unknown`.
+5. Rewrites `data/transactions.csv` and bumps the data version, so an open page
+   reloads (see [Live refresh](#live-refresh-sse)).
+
+A running tick never overlaps itself: the next ticker firing is logged and
+skipped while the previous one is still fetching. Any error inside a tick is
+logged and the scheduler waits for the next interval; `serve` itself keeps
+answering HTTP the whole time.
+
+In a container, put the Gmail files on the same volume as the data and point the
+paths there, for example `FINANCE_AGENT_GMAIL_CREDENTIALS=/data/credentials.json`
+and `FINANCE_AGENT_GMAIL_TOKEN=/data/token.json` on a `/data` volume. The flat
+`{client_id, client_secret, refresh_token}` layout needs no token file, which is
+the usual choice for an unattended deployment; the browser layout needs the
+token written by `auth` to be on that volume too.
 
 ## Android notifications (webhook)
 
@@ -484,15 +583,20 @@ podman run --rm -p 8080:8080 \
   finance-agent:dev
 ```
 
-`CMD` is `serve`, so the web view is at <http://localhost:8080> and the webhook
-at `/v1/notifications`. The default data directory is `./data`, which is
-`/app/data` inside the image: mount your local `data/` there so the store
-survives the container. The image runs as the distroless `nonroot` user
-(uid 65532), so that directory must be writable by it; with rootless Podman:
+`CMD` is `serve`, so the web view is at <http://localhost:8080>, the webhook at
+`/v1/notifications` and the event stream at `/events`. The default data
+directory is `./data`, which is `/app/data` inside the image: mount your local
+`data/` there so the store survives the container. The image runs as the
+distroless `nonroot` user (uid 65532), so that directory must be writable by it;
+with rootless Podman:
 
 ```sh
 podman unshare chown -R 65532:65532 data
 ```
+
+Add `-e FINANCE_AGENT_CRON_HOURS=6` and the Gmail files on the mounted volume to
+let the container fetch mail on its own; see
+[Scheduler mode](#scheduler-mode-pull-based-gmail).
 
 To run `analyze` in the container, pass the LLM variables and the Gmail files
 too, for example `-e FINANCE_AGENT_LLM_BASE_URL=... -e FINANCE_AGENT_LLM_MODEL=...

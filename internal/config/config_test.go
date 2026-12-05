@@ -12,6 +12,8 @@ var envKeys = []string{
 	"FINANCE_AGENT_LLM_BASE_URL",
 	"FINANCE_AGENT_LLM_API_KEY",
 	"FINANCE_AGENT_LLM_MODEL",
+	"FINANCE_AGENT_CRON_HOURS",
+	"FINANCE_AGENT_CRON_MAX_RESULTS",
 }
 
 func clearEnv(t *testing.T) {
@@ -43,6 +45,12 @@ func TestLoadConfigDefaults(t *testing.T) {
 	}
 	if cfg.LLMBaseURL != "" || cfg.LLMAPIKey != "" || cfg.LLMModel != "" {
 		t.Errorf("LLM fields = (%q, %q, %q), want all empty", cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel)
+	}
+	if cfg.CronHours != 0 {
+		t.Errorf("CronHours = %v, want 0 (scheduler off by default)", cfg.CronHours)
+	}
+	if cfg.CronMaxResults != 200 {
+		t.Errorf("CronMaxResults = %d, want 200", cfg.CronMaxResults)
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("Validate() error = %v, want nil", err)
@@ -87,6 +95,66 @@ func TestLoadConfigFromEnv(t *testing.T) {
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("Validate() error = %v, want nil", err)
+	}
+}
+
+// TestLoadConfigCron covers the scheduler settings: fractional hours and the
+// per-tick fetch cap.
+func TestLoadConfigCron(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("FINANCE_AGENT_CRON_HOURS", "6")
+	t.Setenv("FINANCE_AGENT_CRON_MAX_RESULTS", "50")
+
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want nil", err)
+	}
+	if cfg.CronHours != 6 {
+		t.Errorf("CronHours = %v, want 6", cfg.CronHours)
+	}
+	if cfg.CronMaxResults != 50 {
+		t.Errorf("CronMaxResults = %d, want 50", cfg.CronMaxResults)
+	}
+
+	t.Run("fractional hours", func(t *testing.T) {
+		t.Setenv("FINANCE_AGENT_CRON_HOURS", "0.5")
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatalf("LoadConfig() error = %v, want nil", err)
+		}
+		if cfg.CronHours != 0.5 {
+			t.Errorf("CronHours = %v, want 0.5", cfg.CronHours)
+		}
+	})
+}
+
+// TestLoadConfigInvalidCron covers the rejected scheduler settings: a value
+// that is not a finite non-negative number of hours or not a positive cap
+// stops the command instead of silently disabling the scheduler.
+func TestLoadConfigInvalidCron(t *testing.T) {
+	tests := []struct {
+		name     string
+		envKey   string
+		envValue string
+	}{
+		{name: "hours not a number", envKey: "FINANCE_AGENT_CRON_HOURS", envValue: "often"},
+		{name: "hours negative", envKey: "FINANCE_AGENT_CRON_HOURS", envValue: "-1"},
+		{name: "hours NaN", envKey: "FINANCE_AGENT_CRON_HOURS", envValue: "NaN"},
+		{name: "hours infinite", envKey: "FINANCE_AGENT_CRON_HOURS", envValue: "+Inf"},
+		{name: "max results zero", envKey: "FINANCE_AGENT_CRON_MAX_RESULTS", envValue: "0"},
+		{name: "max results negative", envKey: "FINANCE_AGENT_CRON_MAX_RESULTS", envValue: "-5"},
+		{name: "max results not a number", envKey: "FINANCE_AGENT_CRON_MAX_RESULTS", envValue: "many"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv(tt.envKey, tt.envValue)
+
+			if _, err := LoadConfig(); err == nil {
+				t.Fatalf("LoadConfig() with %s=%q error = nil, want non-nil", tt.envKey, tt.envValue)
+			}
+		})
 	}
 }
 
@@ -143,6 +211,11 @@ func TestConfigValidate(t *testing.T) {
 		{
 			name:    "negative months",
 			cfg:     Config{DataDir: "./data", Months: -1},
+			wantErr: true,
+		},
+		{
+			name:    "negative cron hours",
+			cfg:     Config{DataDir: "./data", Months: 2, CronHours: -1},
 			wantErr: true,
 		},
 		{

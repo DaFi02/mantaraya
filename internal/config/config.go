@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -18,6 +19,8 @@ const (
 	envLLMBaseURL       = "FINANCE_AGENT_LLM_BASE_URL"
 	envLLMAPIKey        = "FINANCE_AGENT_LLM_API_KEY"
 	envLLMModel         = "FINANCE_AGENT_LLM_MODEL"
+	envCronHours        = "FINANCE_AGENT_CRON_HOURS"
+	envCronMaxResults   = "FINANCE_AGENT_CRON_MAX_RESULTS"
 )
 
 // Defaults used when the matching environment variable is unset or empty.
@@ -26,6 +29,7 @@ const (
 	defaultGmailCredentials = "./credentials.json"
 	defaultGmailToken       = "./token.json"
 	defaultMonths           = 2
+	defaultCronMaxResults   = 200
 )
 
 // Config holds every runtime setting of finance-agent.
@@ -48,6 +52,12 @@ type Config struct {
 	LLMAPIKey string
 	// LLMModel is the model name sent in each chat-completion request.
 	LLMModel string
+	// CronHours is how often, in hours, the scheduler of "serve" runs a
+	// fetch+analyze tick. It accepts fractions (0.5 is every 30 minutes) and 0
+	// disables the scheduler, which is the default.
+	CronHours float64
+	// CronMaxResults caps how many new messages one scheduler tick fetches.
+	CronMaxResults int
 }
 
 // LoadConfig builds a Config from the environment, applies defaults and
@@ -69,10 +79,38 @@ func LoadConfig() (Config, error) {
 	}
 	cfg.Months = months
 
+	if err := cfg.loadCron(); err != nil {
+		return Config{}, err
+	}
+
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// loadCron reads the scheduler settings: an optional positive number of hours
+// between ticks and the per-tick fetch cap. An unset FINANCE_AGENT_CRON_HOURS
+// leaves the scheduler off.
+func (c *Config) loadCron() error {
+	if raw := strings.TrimSpace(os.Getenv(envCronHours)); raw != "" {
+		hours, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return fmt.Errorf("%s: invalid number of hours %q: %w", envCronHours, raw, err)
+		}
+		if math.IsNaN(hours) || math.IsInf(hours, 0) || hours < 0 {
+			return fmt.Errorf("%s: invalid number of hours %q, want a finite value >= 0", envCronHours, raw)
+		}
+		c.CronHours = hours
+	}
+
+	raw := envOr(envCronMaxResults, strconv.Itoa(defaultCronMaxResults))
+	maxResults, err := strconv.Atoi(raw)
+	if err != nil || maxResults < 1 {
+		return fmt.Errorf("%s: invalid integer %q, want a positive number of messages", envCronMaxResults, raw)
+	}
+	c.CronMaxResults = maxResults
+	return nil
 }
 
 // Validate checks the settings every command depends on. LLM settings are
@@ -83,6 +121,9 @@ func (c Config) Validate() error {
 	}
 	if c.Months < 1 {
 		return fmt.Errorf("months lookback must be >= 1, got %d", c.Months)
+	}
+	if math.IsNaN(c.CronHours) || math.IsInf(c.CronHours, 0) || c.CronHours < 0 {
+		return fmt.Errorf("cron hours must be a finite value >= 0, got %v", c.CronHours)
 	}
 	return nil
 }

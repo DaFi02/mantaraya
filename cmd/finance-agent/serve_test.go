@@ -1,10 +1,19 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"finance-agent/internal/config"
+	"finance-agent/internal/web"
 )
 
 // TestServeHelp covers the serve flags: -addr is documented and its default
@@ -50,5 +59,172 @@ func TestServeBusyPort(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "serving http://localhost") {
 		t.Fatalf("stdout = %q, want the serving line", stdout.String())
+	}
+}
+
+// sseEvent is one parsed server-sent event of the serve event stream.
+type sseEvent struct {
+	name string
+	data string
+}
+
+// readSSEEvents parses an event stream into a channel, so a test can wait for
+// one event with a timeout.
+func readSSEEvents(r io.Reader) <-chan sseEvent {
+	events := make(chan sseEvent, 8)
+	go func() {
+		defer close(events)
+		scanner := bufio.NewScanner(r)
+		var current sseEvent
+		for scanner.Scan() {
+			line := scanner.Text()
+			switch {
+			case strings.HasPrefix(line, "event: "):
+				current.name = strings.TrimPrefix(line, "event: ")
+			case strings.HasPrefix(line, "data: "):
+				current.data = strings.TrimPrefix(line, "data: ")
+			case line == "" && current.name != "":
+				events <- current
+				current = sseEvent{}
+			}
+		}
+	}()
+	return events
+}
+
+// nextSSEEvent waits for the next event of the stream.
+func nextSSEEvent(t *testing.T, events <-chan sseEvent) sseEvent {
+	t.Helper()
+	select {
+	case event, ok := <-events:
+		if !ok {
+			t.Fatal("event stream closed before the expected event")
+		}
+		return event
+	case <-time.After(10 * time.Second):
+		t.Fatal("no event arrived within the timeout")
+	}
+	return sseEvent{}
+}
+
+// connectEvents opens the event stream of the serve handler.
+func connectEvents(t *testing.T, url string) <-chan sseEvent {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+web.EventsPath, nil)
+	if err != nil {
+		t.Fatalf("build event request: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET %s: %v", url+web.EventsPath, err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("event status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+	if got := resp.Header.Get("Content-Type"); !strings.HasPrefix(got, "text/event-stream") {
+		t.Fatalf("Content-Type = %q, want text/event-stream", got)
+	}
+	return readSSEEvents(resp.Body)
+}
+
+// TestServeEventsRefreshOnIngest covers the realtime path end to end: the page
+// holds an open event stream, an accepted notification bumps the data version
+// and the stream answers the refresh event that makes the page reload.
+func TestServeEventsRefreshOnIngest(t *testing.T) {
+	dataDir := t.TempDir()
+	setBaseEnv(t, dataDir)
+	t.Setenv("FINANCE_AGENT_INGEST_TOKEN", "secret-token")
+	writeIngestTransactions(t, dataDir)
+
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	handler := serveHandler(cfg)
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	events := connectEvents(t, srv.URL)
+	first := nextSSEEvent(t, events)
+	if first.name != "version" {
+		t.Fatalf("first event = %+v, want the current version on connect", first)
+	}
+
+	rec := postIngest(t, handler, "secret-token", map[string]any{
+		"app_package": "com.bcp.innovacxion.yapeapp",
+		"title":       "Yape: pagaste S/ 25.00",
+		"text":        "Pagaste S/ 25.00 a Juan Perez.",
+		"posted_at":   time.Now().UnixMilli(),
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ingest status = %d, want %d (body %q)", rec.Code, http.StatusOK, rec.Body.String())
+	}
+
+	second := nextSSEEvent(t, events)
+	if second.name != "refresh" {
+		t.Fatalf("second event = %+v, want the refresh after the notification", second)
+	}
+}
+
+// TestServeEventsAfterIngest covers a notification accepted before the page
+// opened: the pending version bump still makes the stream report the refresh.
+func TestServeEventsAfterIngest(t *testing.T) {
+	dataDir := t.TempDir()
+	setBaseEnv(t, dataDir)
+	t.Setenv("FINANCE_AGENT_INGEST_TOKEN", "secret-token")
+	writeIngestTransactions(t, dataDir)
+
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	handler := serveHandler(cfg)
+
+	rec := postIngest(t, handler, "secret-token", map[string]any{
+		"app_package": "com.bcp.innovacxion.yapeapp",
+		"title":       "Yape: pagaste S/ 30.00",
+		"text":        "Pagaste S/ 30.00 a Maria Torres.",
+		"posted_at":   time.Now().UnixMilli(),
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ingest status = %d, want %d (body %q)", rec.Code, http.StatusOK, rec.Body.String())
+	}
+
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	events := connectEvents(t, srv.URL)
+	if first := nextSSEEvent(t, events); first.name != "version" {
+		t.Fatalf("first event = %+v, want the current version on connect", first)
+	}
+	if second := nextSSEEvent(t, events); second.name != "refresh" {
+		t.Fatalf("second event = %+v, want the refresh of the pending bump", second)
+	}
+}
+
+// TestUsageMentionsSchedulerAndEvents covers the help text: serve documents the
+// Gmail scheduler variables and the event stream.
+func TestUsageMentionsSchedulerAndEvents(t *testing.T) {
+	dataDir := t.TempDir()
+	setBaseEnv(t, dataDir)
+
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"help"}, &stdout, &stderr); err != nil {
+		t.Fatalf("run(help) error = %v", err)
+	}
+	for _, want := range []string{
+		"FINANCE_AGENT_CRON_HOURS",
+		"FINANCE_AGENT_CRON_MAX_RESULTS",
+		"/events",
+	} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Fatalf("stdout =\n%s\nwant it to contain %q", stdout.String(), want)
+		}
 	}
 }

@@ -26,6 +26,7 @@ import (
 	"finance-agent/internal/formats"
 	"finance-agent/internal/gmail"
 	"finance-agent/internal/llm"
+	"finance-agent/internal/scheduler"
 	"finance-agent/internal/store"
 	"finance-agent/internal/web"
 )
@@ -58,10 +59,16 @@ Commands:
            (same amount+currency+counterparty inside the dedup window) is
            marked duplicate_of. Both stay out of the net totals.
   report   write the ordered Markdown report from data/transactions.csv
-  serve    serve the local HTML view of data/transactions.csv and the Android
-           notification webhook POST /v1/notifications on the same port
+  serve    serve the local HTML view of data/transactions.csv, the Android
+           notification webhook POST /v1/notifications and the event stream
+           GET /events on the same port
            (-addr sets the listen address, default $FINANCE_AGENT_WEB_ADDR or :8080)
            The webhook is disabled (503) unless $FINANCE_AGENT_INGEST_TOKEN is set.
+           With $FINANCE_AGENT_CRON_HOURS > 0 it also runs the Gmail scheduler:
+           every N hours one tick fetches new emails, analyzes them and
+           rewrites transactions.csv, then tells the open page to reload.
+           The scheduler is off by default; without Gmail credentials on the
+           data volume it logs a warning and skips the tick.
 
 Environment:
   FINANCE_AGENT_DATA_DIR           data dir for the local JSON store (default ./data)
@@ -78,6 +85,9 @@ Environment:
   FINANCE_AGENT_WEB_ADDR           listen address for serve (default :8080)
   FINANCE_AGENT_INGEST_TOKEN       bearer token of the notification webhook
                                    (unset = webhook disabled with 503)
+  FINANCE_AGENT_CRON_HOURS         hours between scheduler ticks of serve, fractions
+                                   allowed (0 or unset = scheduler off; 6 = 4x a day)
+  FINANCE_AGENT_CRON_MAX_RESULTS   new messages one scheduler tick fetches (default 200)
   .env in the current directory is loaded if present; exported env vars win.
 
 Run "finance-agent <command> -h" for command flags.
@@ -181,7 +191,7 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) error {
 	case "report":
 		return runReport(cfg, stdout)
 	case "serve":
-		return runServe(cfg, addr, stdout)
+		return runServe(cfg, addr, stdout, stderr)
 	}
 
 	return fmt.Errorf("%s: not implemented yet", name)
@@ -475,14 +485,57 @@ func defaultWebAddr() string {
 	return ":8080"
 }
 
-// runServe serves the HTML view of the classified transactions and the Android
-// notification webhook until the server stops or the port cannot be bound.
-func runServe(cfg config.Config, addr string, stdout io.Writer) error {
+// runServe serves the HTML view of the classified transactions, the Android
+// notification webhook and the event stream until the server stops or the port
+// cannot be bound. When the scheduler is enabled it also starts the periodic
+// Gmail fetch+analyze loop in the background.
+func runServe(cfg config.Config, addr string, stdout, stderr io.Writer) error {
+	if cfg.CronHours > 0 {
+		window, err := dedupWindow()
+		if err != nil {
+			return fmt.Errorf("serve: %w", err)
+		}
+		startScheduler(cfg, window, stdout, stderr)
+	}
+
 	fmt.Fprintf(stdout, "serving http://localhost%s (Ctrl-C to stop)\n", addr)
 	if err := http.ListenAndServe(addr, serveHandler(cfg)); err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
 	return nil
+}
+
+// startScheduler launches the Gmail scheduler of serve. Errors inside a tick are
+// logged by the scheduler and never stop the server.
+func startScheduler(cfg config.Config, window time.Duration, stdout, stderr io.Writer) {
+	interval := time.Duration(cfg.CronHours * float64(time.Hour))
+	deps := scheduler.Deps{
+		DataDir:          cfg.DataDir,
+		GmailCredentials: cfg.GmailCredentials,
+		GmailToken:       cfg.GmailToken,
+		Months:           cfg.Months,
+		Interval:         interval,
+		MaxResults:       cfg.CronMaxResults,
+		DedupWindow:      window,
+		LLMBaseURL:       cfg.LLMBaseURL,
+		LLMAPIKey:        cfg.LLMAPIKey,
+		LLMModel:         cfg.LLMModel,
+		Logf: func(format string, args ...any) {
+			fmt.Fprintf(stdout, "scheduler: "+format+"\n", args...)
+		},
+		Warnf: func(format string, args ...any) {
+			fmt.Fprintf(stderr, "WARN scheduler: "+format+"\n", args...)
+		},
+		OnVersion: web.SetVersion,
+	}
+
+	fmt.Fprintf(stdout, "scheduler: fetching Gmail every %s (%d max results per tick)\n",
+		interval, cfg.CronMaxResults)
+	go func() {
+		if err := scheduler.Run(context.Background(), deps); err != nil && !errors.Is(err, context.Canceled) {
+			fmt.Fprintf(stderr, "WARN scheduler stopped: %v\n", err)
+		}
+	}()
 }
 
 // serveHandler builds the single-process, single-port server of serve: the web

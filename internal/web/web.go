@@ -24,20 +24,29 @@ const transactionsFile = "transactions.csv"
 type Deps struct {
 	// DataDir is the directory that holds transactions.csv.
 	DataDir string
+	// Now is the clock of the relative dashboard sections (the 30-day window
+	// and the month comparison). Nil uses time.Now.
+	Now func() time.Time
 }
 
 // Handler returns the http.Handler that serves the single transactions page.
 // The CSV is read fresh on every request, so the page always shows the data of
 // the last analyze run.
 func Handler(deps Deps) http.Handler {
+	now := deps.Now
+	if now == nil {
+		now = time.Now
+	}
 	return &handler{
 		dataDir: deps.DataDir,
+		now:     now,
 		page:    template.Must(template.New("page").Parse(pageTemplate)),
 	}
 }
 
 type handler struct {
 	dataDir string
+	now     func() time.Time
 	page    *template.Template
 }
 
@@ -49,7 +58,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var buf bytes.Buffer
-	if err := h.page.Execute(&buf, buildPage(txs)); err != nil {
+	if err := h.page.Execute(&buf, buildPage(txs, h.now())); err != nil {
 		http.Error(w, "failed to render page: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -93,6 +102,23 @@ type pageData struct {
 	Unknown int
 	// Transactions are the table rows, newest first.
 	Transactions []row
+
+	// ChartWidth, ChartHeight, BarX, BarHeight and AmountX are the fixed
+	// geometry of the activity SVG.
+	ChartWidth  int
+	ChartHeight int
+	BarX        int
+	BarHeight   int
+	AmountX     int
+	// Days are the activity rows of the last 30 days, oldest first.
+	Days []dayBar
+	// USDNote reports the USD net expense of the activity window, which the PEN
+	// chart leaves out.
+	USDNote string
+	// Categories is the net-expense ranking, biggest first.
+	Categories []categoryRow
+	// Months compares the current month with the previous one.
+	Months monthComparison
 }
 
 // directionSummary is the count and per-currency display totals of one
@@ -132,8 +158,9 @@ var (
 	duplicateMarker = marker{Class: "duplicate", Label: "duplicate"}
 )
 
-// buildPage sorts the transactions and derives the summary cards and rows.
-func buildPage(txs []agent.Transaction) pageData {
+// buildPage sorts the transactions and derives the summary cards, the dashboard
+// sections and the table rows. now is the clock of the relative sections.
+func buildPage(txs []agent.Transaction, now time.Time) pageData {
 	sorted := make([]agent.Transaction, len(txs))
 	copy(sorted, txs)
 	sort.SliceStable(sorted, func(i, j int) bool {
@@ -188,6 +215,7 @@ func buildPage(txs []agent.Transaction) pageData {
 	}
 	data.Income.Totals = incomeTotals.humanized()
 	data.Expense.Totals = expenseTotals.humanized()
+	buildDashboard(&data, sorted, now)
 	return data
 }
 
@@ -280,6 +308,19 @@ const pageTemplate = `<!DOCTYPE html>
   .badge.unknown { background: #2a2f3a; color: #a8b0c2; }
   .badge.internal { background: #1c2f3d; color: #8fc7f0; }
   .badge.duplicate { background: #33301c; color: #e6d48f; }
+  .dash { margin: 0 0 1.75rem; }
+  .dash h2 { margin: 0 0 .2rem; font-size: 1.05rem; }
+  .hint { margin: 0 0 .6rem; color: #8b93a7; font-size: .8rem; }
+  .days svg { width: 100%; max-width: 40rem; height: auto; }
+  .bar-label { fill: #8b93a7; font-size: 10px; }
+  .bar-amount { fill: #e6e9ef; font-size: 10px; }
+  .categories { margin: 0; padding-left: 1.25rem; }
+  .categories li { margin: .25rem 0; }
+  .cat-name { display: inline-block; min-width: 8rem; }
+  .cat-bar { vertical-align: middle; margin: 0 .5rem; }
+  .cat-value { color: #c8cdd8; font-size: .85rem; }
+  .months th, .months td { padding: .35rem .6rem; }
+  .delta { font-weight: 600; }
   .empty { padding: 2rem 0; color: #8b93a7; }
   .empty code { color: #e6e9ef; }
 </style>
@@ -310,6 +351,42 @@ const pageTemplate = `<!DOCTYPE html>
       <span class="label">Unknown</span>
       <span class="value">{{.Unknown}}</span>
     </div>
+  </section>
+  <section class="dash days">
+    <h2>Actividad por día</h2>
+    <p class="hint">Last {{len .Days}} days - net PEN expense, internal transfers and duplicates excluded</p>
+    <svg viewBox="0 0 {{.ChartWidth}} {{.ChartHeight}}" role="img" aria-label="Net PEN expense of the last 30 days">
+      {{range .Days}}<g>
+        <text class="bar-label" x="0" y="{{.TextY}}">{{.Label}}</text>
+        <rect x="{{$.BarX}}" y="{{.BarY}}" width="{{.Width}}" height="{{$.BarHeight}}" rx="3" fill="#5b8def"></rect>
+        <text class="bar-amount" x="{{$.AmountX}}" y="{{.TextY}}">{{.Amount}}</text>
+      </g>
+      {{end}}</svg>
+    {{if .USDNote}}<p class="hint">{{.USDNote}}</p>{{end}}
+  </section>
+  <section class="dash categories">
+    <h2>Por categoría</h2>
+    <p class="hint">Net PEN expense share, internal transfers and duplicates excluded</p>
+    {{if .Categories}}<ol class="categories">
+      {{range .Categories}}<li>
+        <span class="cat-name">{{.Name}}</span>
+        <svg class="cat-bar" width="240" height="8" aria-hidden="true"><rect width="{{.Width}}" height="8" rx="2" fill="#7c9cf5"></rect></svg>
+        <span class="cat-value">{{.Amount}} &middot; {{.Percent}}</span>
+      </li>
+      {{end}}</ol>
+    {{else}}<p class="hint">No category expenses yet.</p>{{end}}
+  </section>
+  <section class="dash months">
+    <h2>Mes comparado</h2>
+    <p class="hint">Net PEN expense of this month and the previous one</p>
+    <table class="months">
+      <thead><tr><th>Month</th><th>Net expense</th></tr></thead>
+      <tbody>
+        <tr><td>{{.Months.Current.Label}}</td><td>{{.Months.Current.Total}}</td></tr>
+        <tr><td>{{.Months.Previous.Label}}</td><td>{{.Months.Previous.Total}}</td></tr>
+        <tr><td>Delta</td><td class="delta">{{.Months.Delta}}</td></tr>
+      </tbody>
+    </table>
   </section>
   <table>
     <thead>
@@ -342,6 +419,18 @@ const pageTemplate = `<!DOCTYPE html>
     </tbody>
   </table>
 {{end}}</main>
+<script>
+// Reload the page when new data lands. The server answers one refresh event per
+// change and closes the stream, so EventSource reconnects on its own.
+(function () {
+  if (!window.EventSource) { return; }
+  var source = new EventSource("/events");
+  source.addEventListener("refresh", function () {
+    source.close();
+    window.location.reload();
+  });
+}());
+</script>
 </body>
 </html>
 `
