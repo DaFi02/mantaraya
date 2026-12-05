@@ -475,12 +475,16 @@ func (l *rateLimiter) evictOldestLocked() {
 // NewMux combines the web view, the notification webhook, the Gmail connect
 // routes and the event stream on one handler and one port. The web view keeps
 // serving every other path, so the existing read-only page is unchanged.
-func NewMux(page, ingest, connect http.Handler) http.Handler {
+//
+// dashToken is the dashboard access token: the page and the event stream sit
+// behind DashGate, while the webhook and the connect routes keep their own
+// bearer gate. Every response also carries SecurityHeaders.
+func NewMux(page, ingest, connect http.Handler, dashToken string) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("/", page)
+	mux.Handle("/", DashGate(dashToken, page))
 	mux.Handle("POST "+IngestPath, ingest)
 	mux.Handle("GET "+ConnectPath, connect)
 	mux.Handle("GET "+ConnectCallbackPath, connect)
-	mux.Handle("GET "+EventsPath, EventsHandler())
-	return mux
+	mux.Handle("GET "+EventsPath, DashGate(dashToken, EventsHandler()))
+	return SecurityHeaders(mux)
 }

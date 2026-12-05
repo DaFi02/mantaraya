@@ -74,7 +74,7 @@ func TestAnalyzeParsesJSON(t *testing.T) {
 	}}}
 	msg := testMessage("18f0a1", "notificaciones@yape.pe", "Yape: pagaste S/ 25.00")
 
-	got, err := Analyze(context.Background(), client, []store.Message{msg}, noFormats)
+	got, _, err := Analyze(context.Background(), client, []store.Message{msg}, noFormats)
 	if err != nil {
 		t.Fatalf("Analyze() error = %v, want nil", err)
 	}
@@ -123,7 +123,7 @@ func TestAnalyzeTrimsMarkdownFences(t *testing.T) {
 		content: "```json\n{\"direction\":\"income\",\"amount_cents\":150000,\"currency\":\"PEN\",\"counterparty\":\"ACME SAC\",\"category\":\"salary\",\"source\":\"bank\",\"confidence\":0.75}\n```",
 	}}}
 
-	got, err := Analyze(context.Background(), client, []store.Message{testMessage("m1", "alertas@bcp.com.pe", "Abono de haberes")}, noFormats)
+	got, _, err := Analyze(context.Background(), client, []store.Message{testMessage("m1", "alertas@bcp.com.pe", "Abono de haberes")}, noFormats)
 	if err != nil {
 		t.Fatalf("Analyze() error = %v, want nil", err)
 	}
@@ -152,7 +152,7 @@ func TestAnalyzeContinuesAfterFailures(t *testing.T) {
 		testMessage("m4", "avisos@plin.pe", "Plin: recibiste"),
 	}
 
-	got, err := Analyze(context.Background(), client, msgs, noFormats)
+	got, _, err := Analyze(context.Background(), client, msgs, noFormats)
 	if err != nil {
 		t.Fatalf("Analyze() error = %v, want nil: one bad email must not abort the batch", err)
 	}
@@ -196,7 +196,7 @@ func TestAnalyzeNormalizesAmountCurrencyAndDirection(t *testing.T) {
 		testMessage("m3", "no-reply@yape.pe", "Yape: pagaste S/ 12.00"),
 	}
 
-	got, err := Analyze(context.Background(), client, msgs, noFormats)
+	got, _, err := Analyze(context.Background(), client, msgs, noFormats)
 	if err != nil {
 		t.Fatalf("Analyze() error = %v, want nil", err)
 	}
@@ -228,7 +228,7 @@ func TestAnalyzeDefaultCurrencyIsPEN(t *testing.T) {
 		content: `{"direction":"expense","amount_cents":990,"currency":"","category":"food","source":"yape","confidence":0.4}`,
 	}}}
 
-	got, err := Analyze(context.Background(), client, []store.Message{testMessage("m1", "yape", "pago")}, noFormats)
+	got, _, err := Analyze(context.Background(), client, []store.Message{testMessage("m1", "yape", "pago")}, noFormats)
 	if err != nil {
 		t.Fatalf("Analyze() error = %v, want nil", err)
 	}
@@ -242,7 +242,7 @@ func TestAnalyzePromptRequestsStrictJSON(t *testing.T) {
 		content: `{"direction":"expense","amount_cents":100,"currency":"PEN","category":"food","source":"yape","confidence":0.5}`,
 	}}}
 
-	if _, err := Analyze(context.Background(), client, []store.Message{testMessage("m1", "notificaciones@yape.pe", "Yape: pagaste S/ 1.00")}, noFormats); err != nil {
+	if _, _, err := Analyze(context.Background(), client, []store.Message{testMessage("m1", "notificaciones@yape.pe", "Yape: pagaste S/ 1.00")}, noFormats); err != nil {
 		t.Fatalf("Analyze() error = %v, want nil", err)
 	}
 	if len(client.requests) != 1 {
@@ -269,7 +269,7 @@ func TestAnalyzePromptRequestsStrictJSON(t *testing.T) {
 }
 
 func TestAnalyzeRequiresClient(t *testing.T) {
-	if _, err := Analyze(context.Background(), nil, nil, noFormats); err == nil {
+	if _, _, err := Analyze(context.Background(), nil, nil, noFormats); err == nil {
 		t.Fatalf("Analyze(nil client) error = nil, want non-nil")
 	}
 }
@@ -283,7 +283,7 @@ func TestAnalyzeKeepsNoneDirection(t *testing.T) {
 	}}}
 	msg := testMessage("p1", "promos@yape.pe", "Yape: Promos de la semana")
 
-	got, err := Analyze(context.Background(), client, []store.Message{msg}, noFormats)
+	got, _, err := Analyze(context.Background(), client, []store.Message{msg}, noFormats)
 	if err != nil {
 		t.Fatalf("Analyze() error = %v, want nil", err)
 	}
@@ -309,7 +309,7 @@ func TestAnalyzeYapeasteExample(t *testing.T) {
 	}}}
 	msg := testMessage("y1", "notificaciones@yape.pe", "Yapeaste S/ 120.00 a Maria Torres")
 
-	got, err := Analyze(context.Background(), client, []store.Message{msg}, noFormats)
+	got, _, err := Analyze(context.Background(), client, []store.Message{msg}, noFormats)
 	if err != nil {
 		t.Fatalf("Analyze() error = %v, want nil", err)
 	}
@@ -331,7 +331,7 @@ func TestAnalyzePromptDocumentsNoneAndPeruvianFormats(t *testing.T) {
 		content: `{"direction":"none","amount_cents":0,"currency":"PEN","category":"other","source":"other","confidence":0.9}`,
 	}}}
 
-	if _, err := Analyze(context.Background(), client, []store.Message{testMessage("m1", "alertas@interbank.pe", "Cambios en monto de yapeo alto")}, noFormats); err != nil {
+	if _, _, err := Analyze(context.Background(), client, []store.Message{testMessage("m1", "alertas@interbank.pe", "Cambios en monto de yapeo alto")}, noFormats); err != nil {
 		t.Fatalf("Analyze() error = %v, want nil", err)
 	}
 	if len(client.requests) != 1 {
@@ -388,7 +388,7 @@ func TestAnalyzeExtractsKnownFormatWithoutLLM(t *testing.T) {
 		content: `{"direction":"expense","amount_cents":2500,"currency":"PEN","counterparty":"Juan Perez","category":"transfer","source":"yape","confidence":0.9}`,
 	}}}
 
-	got, err := Analyze(context.Background(), client, []store.Message{matched, unmatched}, reg)
+	got, _, err := Analyze(context.Background(), client, []store.Message{matched, unmatched}, reg)
 	if err != nil {
 		t.Fatalf("Analyze() error = %v, want nil", err)
 	}
@@ -444,7 +444,7 @@ func TestAnalyzeAllMatchedSkipsLLM(t *testing.T) {
 		},
 	}
 
-	got, err := Analyze(context.Background(), client, msgs, reg)
+	got, _, err := Analyze(context.Background(), client, msgs, reg)
 	if err != nil {
 		t.Fatalf("Analyze() error = %v, want nil", err)
 	}

@@ -310,6 +310,7 @@ func TestNewMuxServesConnectRoutes(t *testing.T) {
 		Handler(Deps{DataDir: dir}),
 		IngestHandler(IngestDeps{DataDir: dir, Token: "secret"}),
 		ConnectHandler(ConnectDeps{CredentialsPath: credentialsPath, TokenPath: filepath.Join(dir, "token.json")}),
+		"",
 	)
 
 	page := httptest.NewRecorder()

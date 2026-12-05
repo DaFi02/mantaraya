@@ -512,6 +512,7 @@ func TestNewMuxServesPageAndIngest(t *testing.T) {
 			CredentialsPath: filepath.Join(dir, "credentials.json"),
 			TokenPath:       filepath.Join(dir, "token.json"),
 		}),
+		"",
 	)
 
 	page := httptest.NewRecorder()

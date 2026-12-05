@@ -21,6 +21,8 @@ const (
 	envLLMModel         = "FINANCE_AGENT_LLM_MODEL"
 	envCronHours        = "FINANCE_AGENT_CRON_HOURS"
 	envCronMaxResults   = "FINANCE_AGENT_CRON_MAX_RESULTS"
+	// envDashToken protects the dashboard page and its event stream.
+	envDashToken = "FINANCE_AGENT_DASH_TOKEN"
 	// envDatabaseURL is the finance-agent specific database variable. It wins
 	// over envDatabaseURLLegacy, the generic variable a hosting platform
 	// injects.
@@ -63,6 +65,10 @@ type Config struct {
 	CronHours float64
 	// CronMaxResults caps how many new messages one scheduler tick fetches.
 	CronMaxResults int
+	// DashToken is the dashboard access token (FINANCE_AGENT_DASH_TOKEN). When
+	// it is set, the page and its event stream require it; empty leaves the
+	// dashboard open for local development.
+	DashToken string
 	// DatabaseURL is the PostgreSQL connection string (FINANCE_AGENT_DATABASE_URL,
 	// falling back to DATABASE_URL). Empty keeps the file mode.
 	DatabaseURL string
@@ -81,6 +87,7 @@ func LoadConfig() (Config, error) {
 		LLMBaseURL:       envOr(envLLMBaseURL, ""),
 		LLMAPIKey:        envOr(envLLMAPIKey, ""),
 		LLMModel:         envOr(envLLMModel, ""),
+		DashToken:        os.Getenv(envDashToken),
 		DatabaseURL:      databaseURL(),
 	}
 	cfg.HasDatabase = strings.TrimSpace(cfg.DatabaseURL) != ""

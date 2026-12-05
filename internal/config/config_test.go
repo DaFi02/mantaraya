@@ -14,6 +14,7 @@ var envKeys = []string{
 	"FINANCE_AGENT_LLM_MODEL",
 	"FINANCE_AGENT_CRON_HOURS",
 	"FINANCE_AGENT_CRON_MAX_RESULTS",
+	"FINANCE_AGENT_DASH_TOKEN",
 	"FINANCE_AGENT_DATABASE_URL",
 	"DATABASE_URL",
 }
@@ -278,5 +279,28 @@ func TestConfigValidate(t *testing.T) {
 				t.Fatalf("Validate() error = %v, want nil", err)
 			}
 		})
+	}
+}
+
+// TestLoadConfigDashToken covers the dashboard token: the variable is read as
+// is, and an unset one leaves the dashboard unprotected.
+func TestLoadConfigDashToken(t *testing.T) {
+	clearEnv(t)
+
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want nil", err)
+	}
+	if cfg.DashToken != "" {
+		t.Fatalf("DashToken = %q, want empty while %s is unset", cfg.DashToken, "FINANCE_AGENT_DASH_TOKEN")
+	}
+
+	t.Setenv("FINANCE_AGENT_DASH_TOKEN", "s3cret")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want nil", err)
+	}
+	if cfg.DashToken != "s3cret" {
+		t.Fatalf("DashToken = %q, want %q", cfg.DashToken, "s3cret")
 	}
 }

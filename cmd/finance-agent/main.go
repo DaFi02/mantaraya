@@ -454,7 +454,7 @@ func runAnalyze(cfg config.Config, dbStore *db.Store, limit int, stdout io.Write
 		financial = financial[:limit]
 	}
 
-	txs, err := agent.Analyze(ctx, client, financial, registry)
+	txs, stats, err := agent.Analyze(ctx, client, financial, registry)
 	if err != nil {
 		return fmt.Errorf("analyze: %w", err)
 	}
@@ -475,7 +475,7 @@ func runAnalyze(cfg config.Config, dbStore *db.Store, limit int, stdout io.Write
 		}
 		target = path
 	}
-	printSummary(stdout, len(messages), len(financial), filtered, txs, target)
+	printSummary(stdout, len(messages), len(financial), filtered, txs, target, stats.LLMFailures)
 	return nil
 }
 
@@ -651,10 +651,22 @@ func runServe(cfg config.Config, dbStore *db.Store, addr string, stdout, stderr 
 	}
 
 	fmt.Fprintf(stdout, "serving http://localhost%s (Ctrl-C to stop)\n", addr)
-	if err := http.ListenAndServe(addr, serveHandlerWithDB(cfg, dbStore)); err != nil {
+	if err := serveServer(addr, serveHandlerWithDB(cfg, dbStore)).ListenAndServe(); err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
 	return nil
+}
+
+// serveServer builds the HTTP server of serve. ReadTimeout is deliberately left
+// unset: the page holds the GET /events stream open to receive its refresh, and
+// a read deadline would cut it, so only the header read is bounded.
+func serveServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 }
 
 // startScheduler launches the Gmail scheduler of serve. Errors inside a tick are
@@ -704,7 +716,7 @@ func serveHandler(cfg config.Config) http.Handler {
 // upserts the incoming notification there, while the connect routes and the
 // event stream stay unchanged.
 func serveHandlerWithDB(cfg config.Config, dbStore *db.Store) http.Handler {
-	pageDeps := web.Deps{DataDir: cfg.DataDir}
+	pageDeps := web.Deps{DataDir: cfg.DataDir, DashToken: cfg.DashToken}
 	ingestDeps := web.IngestDeps{
 		DataDir: cfg.DataDir,
 		Token:   os.Getenv(web.IngestEnvToken),
@@ -723,6 +735,7 @@ func serveHandlerWithDB(cfg config.Config, dbStore *db.Store) http.Handler {
 			TokenPath:       cfg.GmailToken,
 			Token:           os.Getenv(web.IngestEnvToken),
 		}),
+		cfg.DashToken,
 	)
 }
 
@@ -785,7 +798,7 @@ func saveTransactions(path string, txs []agent.Transaction) (err error) {
 // movements, and the line only appears when there is at least one. The internal
 // transfers and duplicates are counted too; the report keeps them out of the
 // net totals.
-func printSummary(w io.Writer, total, analyzed, filtered int, txs []agent.Transaction, path string) {
+func printSummary(w io.Writer, total, analyzed, filtered int, txs []agent.Transaction, path string, llmFailures int) {
 	var incomeCount, expenseCount, unknownCount, notTransactionCount int
 	var internalCount, duplicateCount int
 	var incomeSum, expenseSum int64
@@ -823,5 +836,11 @@ func printSummary(w io.Writer, total, analyzed, filtered int, txs []agent.Transa
 	}
 	fmt.Fprintf(w, "internal transfers: %d transactions\n", internalCount)
 	fmt.Fprintf(w, "duplicates: %d transactions\n", duplicateCount)
+	if llmFailures > 0 {
+		// A failed call leaves its message without a transaction, so the count
+		// is the only place it shows up: a model outage would otherwise look
+		// like a quiet batch.
+		fmt.Fprintf(w, "LLM failures: %d messages\n", llmFailures)
+	}
 	fmt.Fprintf(w, "saved %d transactions to %s\n", len(txs), path)
 }

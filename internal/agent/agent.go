@@ -115,32 +115,70 @@ Peruvian format examples, one exact JSON object each:
 - "COBRASTE S/ 1500.00 de Interbank" -> {"direction":"income","amount_cents":150000,"currency":"PEN","counterparty":"Interbank","category":"transfer","source":"bank","confidence":0.9}
 - A debit or credit alert from a bank without an amount, a card marketing email or a "cambios en monto de yapeo" settings alert -> {"direction":"none","amount_cents":0,"currency":"PEN","counterparty":"","category":"other","source":"bank","confidence":0.95}`
 
+// AnalysisStats summarizes one Analyze batch: how many messages it covered, how
+// many the deterministic registry answered, and how many of the remaining ones
+// needed the model and failed.
+type AnalysisStats struct {
+	// Total is the number of messages the batch covered.
+	Total int
+	// Deterministic is how many messages formats.json read without a model
+	// call.
+	Deterministic int
+	// LLMCalls is how many messages were sent to the model.
+	LLMCalls int
+	// LLMFailures is how many of those calls failed: a transport error, an
+	// empty completion or an unparseable answer.
+	LLMFailures int
+}
+
 // Analyze classifies messages one by one, in order.
 //
 // A transaction the format registry can read deterministically is built from
 // the registry match with no model call; only unmatched messages reach the
 // client. A message the model cannot handle (transport error, empty
 // completion, unparseable output) yields a Transaction with Direction unknown
-// and Confidence 0; it never aborts the batch. The returned error is reserved
-// for programming errors such as a nil client.
-func Analyze(ctx context.Context, client ChatClient, messages []store.Message, reg formats.Registry) ([]Transaction, error) {
+// and Confidence 0, and it increments AnalysisStats.LLMFailures; it never
+// aborts the batch. The returned error is reserved for programming errors such
+// as a nil client.
+func Analyze(ctx context.Context, client ChatClient, messages []store.Message, reg formats.Registry) ([]Transaction, AnalysisStats, error) {
 	if client == nil {
-		return nil, errors.New("agent: nil LLM client")
+		return nil, AnalysisStats{}, errors.New("agent: nil LLM client")
 	}
 
 	// Sequential on purpose: the batch is small and a single shared API key is
 	// better served without concurrency pressure.
+	stats := AnalysisStats{Total: len(messages)}
 	txs := make([]Transaction, 0, len(messages))
 	for _, msg := range messages {
-		txs = append(txs, analyzeMessage(ctx, client, msg, reg))
+		tx, outcome := analyzeMessage(ctx, client, msg, reg)
+		if outcome.deterministic {
+			stats.Deterministic++
+		} else {
+			stats.LLMCalls++
+		}
+		if outcome.llmFailed {
+			stats.LLMFailures++
+		}
+		txs = append(txs, tx)
 	}
-	return txs, nil
+	return txs, stats, nil
+}
+
+// messageOutcome says how one message was classified, which is what the batch
+// stats are built from.
+type messageOutcome struct {
+	// deterministic is true when formats.json read the message, so the model was
+	// never asked.
+	deterministic bool
+	// llmFailed is true when the model call or its answer was unusable.
+	llmFailed bool
 }
 
 // analyzeMessage turns one email into a Transaction, degrading to an unknown
 // transaction instead of returning an error. It tries the deterministic format
-// registry first and falls back to the model for the emails it cannot read.
-func analyzeMessage(ctx context.Context, client ChatClient, msg store.Message, reg formats.Registry) Transaction {
+// registry first and falls back to the model for the emails it cannot read; the
+// outcome tells the caller whether that fallback was used and whether it failed.
+func analyzeMessage(ctx context.Context, client ChatClient, msg store.Message, reg formats.Registry) (Transaction, messageOutcome) {
 	tx := Transaction{
 		ID:           "tx-" + msg.ID,
 		EmailID:      msg.ID,
@@ -160,7 +198,7 @@ func analyzeMessage(ctx context.Context, client ChatClient, msg store.Message, r
 		tx.Counterparty = extracted.Counterparty
 		tx.Confidence = clampConfidence(extracted.Confidence)
 		tx.FormatID = extracted.FormatID
-		return tx
+		return tx, messageOutcome{deterministic: true}
 	}
 
 	resp, err := client.ChatCompletion(ctx, llm.ChatRequest{
@@ -170,17 +208,17 @@ func analyzeMessage(ctx context.Context, client ChatClient, msg store.Message, r
 		},
 	})
 	if err != nil {
-		return tx
+		return tx, messageOutcome{llmFailed: true}
 	}
 	content, err := firstContent(resp)
 	if err != nil {
-		return tx
+		return tx, messageOutcome{llmFailed: true}
 	}
 	tx.RawEvidence = strings.TrimSpace(content)
 
 	extracted, err := parseExtraction(content)
 	if err != nil {
-		return tx
+		return tx, messageOutcome{llmFailed: true}
 	}
 
 	tx.Direction = normalizeDirection(extracted.Direction)
@@ -190,7 +228,7 @@ func analyzeMessage(ctx context.Context, client ChatClient, msg store.Message, r
 	tx.Category = normalizeLabel(extracted.Category, "other")
 	tx.Source = normalizeLabel(extracted.Source, "other")
 	tx.Confidence = clampConfidence(extracted.Confidence)
-	return tx
+	return tx, messageOutcome{}
 }
 
 // userPrompt renders one email as the user turn of the conversation.

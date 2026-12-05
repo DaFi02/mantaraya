@@ -176,6 +176,7 @@ func TestNewMuxRoutesEvents(t *testing.T) {
 			CredentialsPath: filepath.Join(dir, "credentials.json"),
 			TokenPath:       filepath.Join(dir, "token.json"),
 		}),
+		"",
 	)
 	srv := httptest.NewServer(mux)
 	defer srv.Close()

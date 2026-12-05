@@ -291,3 +291,27 @@ func TestUsageMentionsSchedulerAndEvents(t *testing.T) {
 		}
 	}
 }
+
+// TestServeServerTimeouts covers the HTTP server of serve: header reads are
+// bounded and idle connections are dropped, while ReadTimeout stays unset so the
+// event stream can keep its connection open.
+func TestServeServerTimeouts(t *testing.T) {
+	var handler http.Handler = http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	srv := serveServer(":0", handler)
+
+	if srv.Addr != ":0" {
+		t.Fatalf("Addr = %q, want %q", srv.Addr, ":0")
+	}
+	if srv.ReadHeaderTimeout != 10*time.Second {
+		t.Fatalf("ReadHeaderTimeout = %v, want 10s", srv.ReadHeaderTimeout)
+	}
+	if srv.IdleTimeout != 60*time.Second {
+		t.Fatalf("IdleTimeout = %v, want 60s", srv.IdleTimeout)
+	}
+	if srv.ReadTimeout != 0 {
+		t.Fatalf("ReadTimeout = %v, want 0 (the event stream needs the connection open)", srv.ReadTimeout)
+	}
+	if srv.Handler == nil {
+		t.Fatal("Handler = nil, want the serve handler")
+	}
+}

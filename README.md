@@ -90,6 +90,7 @@ if present and exported variables win.
 | `FINANCE_AGENT_DEDUP_WINDOW_MINUTES` | `10` | Duplicate window of `analyze`: a movement with the same amount, currency and counterparty inside this many minutes of an earlier one is flagged duplicate. |
 | `FINANCE_AGENT_WEB_ADDR` | `:8080` | Listen address of `serve`; the `-addr` flag overrides it. |
 | `FINANCE_AGENT_INGEST_TOKEN` | (none) | Bearer token of the `POST /v1/notifications` webhook and of the `GET /connect` Gmail routes, both served by `serve`. Unset means the webhook answers `503` and the connect page is served unprotected with a warning; the read-only web view keeps working. |
+| `FINANCE_AGENT_DASH_TOKEN` | (none) | Access token of the dashboard: `GET /` and `GET /events` then answer `401` with a token form until it is entered, and the accepted token is remembered in the `dash_sid` cookie for 7 days. Unset leaves the dashboard open for local development and shows a red **Unprotected** banner. See [Security](#security). |
 | `FINANCE_AGENT_CRON_HOURS` | (none = off) | Hours between the Gmail scheduler ticks of `serve`, fractions allowed (`0.5` = every 30 minutes). `6` fetches and analyzes four times a day. `0` or unset leaves the scheduler off; see [Scheduler mode](#scheduler-mode-pull-based-gmail). |
 | `FINANCE_AGENT_CRON_MAX_RESULTS` | `200` | New messages one scheduler tick fetches at most, so a first tick on a large mailbox stays bounded. |
 | `FINANCE_AGENT_DATABASE_URL` | (none) | PostgreSQL connection string. When set, PostgreSQL is the source of truth and the local files become a fallback/export. |
@@ -697,6 +698,50 @@ curl -sS -X POST http://localhost:8080/v1/notifications \
 After one or more notifications land in the store, run `analyze` and `report` as
 usual. `senders` lists them under the `android:<package>` sender so
 `filters.json` can include or exclude an app.
+
+## Security
+
+Four measures harden what `serve` exposes and what `analyze` writes. None of
+them adds a command or an option: they apply to the existing routes, the
+`transactions.csv` export and the `analyze` summary.
+
+**Dashboard access token.** Set `FINANCE_AGENT_DASH_TOKEN` and `serve` asks for
+it before it serves anything page-facing: `GET /` and `GET /events` answer
+`401` with a small form until the token is entered. The form posts the token in
+the body (never in the query string, which would land in logs and history), the
+comparison is constant-time, and an accepted token is remembered in the
+`dash_sid` cookie: `HttpOnly`, `SameSite=Lax`, valid for 7 days, and `Secure`
+only when the request arrives over TLS or an HTTPS proxy announces itself with
+`X-Forwarded-Proto: https`. The cookie value is an HMAC-SHA256 of a fixed string
+keyed with the token, so a restart of `serve` keeps open browsers signed in and a
+forged cookie is worth nothing. Without the variable the page is served
+unprotected behind a red **Unprotected** banner, which is what local
+development wants.
+
+The other routes keep their own gates: `POST /v1/notifications` and the
+`GET /connect` routes still require `Authorization: Bearer
+$FINANCE_AGENT_INGEST_TOKEN`.
+
+**Hardening headers.** Every response - page, event stream, webhook, connect
+routes - carries `Content-Security-Policy: default-src 'none'; style-src
+'unsafe-inline'; script-src 'nonce-<random>'; connect-src 'self'; form-action
+'self'`, plus `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY`. The
+inline refresh script carries a fresh random nonce per response (16 bytes,
+base64url), so no hash has to be kept in sync with the script; `connect-src
+'self'` is what lets the page open its `/events` stream.
+
+**CSV formula injection.** `transactions.csv` is written for spreadsheets, and a
+counterparty named `=HYPERLINK(...)` would be evaluated when the file is opened
+(CWE-1236). Every text column - `email_from`, `email_subject`, `counterparty`,
+`category`, `source` - gets a leading single quote when its value starts with
+`=`, `+`, `-`, `@`, a tab or a carriage return; the rest of the value is kept
+as-is. Numbers are untouched, so a negative amount stays a number.
+
+**LLM failure counter.** `analyze` and every scheduler tick count the messages
+whose model call failed (transport error, empty completion or an answer that is
+not the expected JSON). Those messages produce no transaction, so the run names
+them: `LLM failures: N messages` in the `analyze` summary and `, N LLM failures`
+in the scheduler log line, only when N is greater than zero.
 
 ## Docker / Podman
 

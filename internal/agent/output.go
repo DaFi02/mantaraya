@@ -42,15 +42,15 @@ func WriteCSV(w io.Writer, txs []Transaction) error {
 	for _, tx := range txs {
 		record := []string{
 			tx.ID,
-			tx.EmailFrom,
-			tx.EmailSubject,
+			csvText(tx.EmailFrom),
+			csvText(tx.EmailSubject),
 			tx.EmailDate.UTC().Format(time.RFC3339),
 			tx.Direction,
 			strconv.FormatInt(tx.AmountCents, 10),
 			tx.Currency,
-			tx.Counterparty,
-			tx.Category,
-			tx.Source,
+			csvText(tx.Counterparty),
+			csvText(tx.Category),
+			csvText(tx.Source),
 			strconv.FormatFloat(tx.Confidence, 'f', 2, 64),
 			strconv.FormatBool(tx.InternalTransfer),
 			tx.DuplicateOf,
@@ -62,4 +62,21 @@ func WriteCSV(w io.Writer, txs []Transaction) error {
 	}
 	cw.Flush()
 	return cw.Error()
+}
+
+// csvText guards a free-text cell against spreadsheet formula injection
+// (CWE-1236): opening the CSV in Excel, LibreOffice or Google Sheets evaluates a
+// cell that starts with =, +, -, @, a tab or a carriage return. A leading single
+// quote makes the cell text without hiding anything, and only the leading
+// trigger is escaped, so the stored value stays readable. Numbers are written
+// untouched: a negative amount is not a formula.
+func csvText(value string) string {
+	if value == "" {
+		return value
+	}
+	switch value[0] {
+	case '=', '+', '-', '@', '\t', '\r':
+		return "'" + value
+	}
+	return value
 }

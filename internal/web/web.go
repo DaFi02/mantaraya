@@ -32,6 +32,9 @@ type Deps struct {
 	// source of truth. Nil reads transactions.csv from DataDir, which keeps the
 	// file mode working unchanged.
 	Transactions func(ctx context.Context) ([]agent.Transaction, error)
+	// DashToken is the dashboard access token (DashEnvToken). Empty means the
+	// page is served unprotected, so it warns about it.
+	DashToken string
 }
 
 // Handler returns the http.Handler that serves the single transactions page.
@@ -46,6 +49,7 @@ func Handler(deps Deps) http.Handler {
 		dataDir:      deps.DataDir,
 		now:          now,
 		transactions: deps.Transactions,
+		dashToken:    deps.DashToken,
 		page:         template.Must(template.New("page").Parse(pageTemplate)),
 	}
 }
@@ -54,6 +58,7 @@ type handler struct {
 	dataDir      string
 	now          func() time.Time
 	transactions func(ctx context.Context) ([]agent.Transaction, error)
+	dashToken    string
 	page         *template.Template
 }
 
@@ -64,8 +69,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	data := buildPage(txs, h.now())
+	data.Nonce = nonceFor(w, r)
+	data.Unprotected = h.dashToken == ""
+
 	var buf bytes.Buffer
-	if err := h.page.Execute(&buf, buildPage(txs, h.now())); err != nil {
+	if err := h.page.Execute(&buf, data); err != nil {
 		http.Error(w, "failed to render page: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -135,6 +144,11 @@ type pageData struct {
 	Categories []categoryRow
 	// Months compares the current month with the previous one.
 	Months monthComparison
+	// Nonce is the Content-Security-Policy nonce the inline script carries.
+	Nonce string
+	// Unprotected is true when no dashboard token is configured, so the page
+	// warns that anyone who reaches it sees the data.
+	Unprotected bool
 }
 
 // directionSummary is the count and per-currency display totals of one
@@ -339,9 +353,14 @@ const pageTemplate = `<!DOCTYPE html>
   .delta { font-weight: 600; }
   .empty { padding: 2rem 0; color: #8b93a7; }
   .empty code { color: #e6e9ef; }
+  .warning { margin: 0 0 1.25rem; padding: .75rem 1rem; border: 1px solid #d9534f;
+             border-radius: .4rem; background: #3b1d1f; color: #ffd7d7; font-size: .875rem; }
 </style>
 </head>
 <body>
+{{if .Unprotected}}<p class="warning"><strong>Unprotected:</strong> FINANCE_AGENT_DASH_TOKEN is not set, so
+anyone who can reach this page sees your transactions and the event stream. Set it in
+production: the page then asks for the token.</p>{{end}}
 <header>
   <h1>finance-agent</h1>
   <p class="rendered">Rendered at {{.RenderedAt}}</p>
@@ -435,7 +454,7 @@ const pageTemplate = `<!DOCTYPE html>
     </tbody>
   </table>
 {{end}}</main>
-<script>
+<script nonce="{{.Nonce}}">
 // Reload the page when new data lands. The server answers one refresh event per
 // change and closes the stream, so EventSource reconnects on its own.
 (function () {

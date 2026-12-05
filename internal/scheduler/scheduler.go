@@ -261,7 +261,7 @@ func (s *Scheduler) tick(ctx context.Context) error {
 		}
 	}
 
-	txs, err := agent.Analyze(ctx, s.chatClient(), financial, registry)
+	txs, analyzeStats, err := agent.Analyze(ctx, s.chatClient(), financial, registry)
 	if err != nil {
 		return fmt.Errorf("analyze messages: %w", err)
 	}
@@ -283,8 +283,14 @@ func (s *Scheduler) tick(ctx context.Context) error {
 		target = path
 	}
 
-	deps.Logf("saved %d transactions to %s (%d new messages fetched, %d skipped, %d errors)",
-		len(txs), target, len(fetched), stats.Skipped, stats.Errors)
+	// A failed model call leaves its message transaction-less, so the tick reports
+	// it instead of looking like a quiet batch.
+	failureNote := ""
+	if analyzeStats.LLMFailures > 0 {
+		failureNote = fmt.Sprintf(", %d LLM failures", analyzeStats.LLMFailures)
+	}
+	deps.Logf("saved %d transactions to %s (%d new messages fetched, %d skipped, %d errors%s)",
+		len(txs), target, len(fetched), stats.Skipped, stats.Errors, failureNote)
 	s.publishVersion()
 	return nil
 }
