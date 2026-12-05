@@ -638,8 +638,9 @@ One tick does exactly what the CLI steps do:
    mistake in it is reported instead of ignored).
 2. Checks the Gmail files first. If the credentials file is missing or not
    valid JSON, or the Google desktop-layout credentials have no readable token
-   file, it logs a `WARN scheduler: ...` line on stderr and skips the tick
-   instead of failing the server or opening an interactive login.
+   file, it logs a `WARN scheduler: tick skipped (phase=credentials): ...` line
+   on stderr and skips the tick instead of failing the server or opening an
+   interactive login.
 3. Fetches the messages of the last `FINANCE_AGENT_MONTHS` months that the store
    does not have yet, at most `FINANCE_AGENT_CRON_MAX_RESULTS` of them (default
    200), and merges them into `data/messages.json`. The fetch is incremental and
@@ -659,6 +660,21 @@ A running tick never overlaps itself: the next ticker firing is logged and
 skipped while the previous one is still fetching. Any error inside a tick is
 logged and the scheduler waits for the next interval; `serve` itself keeps
 answering HTTP the whole time.
+
+Every finished tick leaves one outcome line on stdout, so the result is visible
+even when only a few log lines survive a long-running container:
+
+```text
+scheduler: tick: fetched 12 new (3 skipped mbox, 0 errs), analyzed 4, saved 4 txs (0 LLM failures), 1 internal, 0 dups
+```
+
+`fetched` counts the messages the tick added, `skipped mbox` the ones the store
+already had, `analyzed` the emails that passed the sender filters, and `internal`
+and `dups` the transactions flagged as own-account transfers and as repeats. A
+skipped or failed tick prints the same line with its cause code instead of the
+counters: `tick: skipped (phase=credentials): ...` and
+`tick: failed (phase=fetch): ...` (or `phase=analyze`), each repeated on stderr
+as a `WARN scheduler: ...` line. Neither line carries email contents or tokens.
 
 In a container, put the Gmail files on the same volume as the data and point the
 paths there, for example `FINANCE_AGENT_GMAIL_CREDENTIALS=/data/credentials.json`
@@ -788,8 +804,8 @@ as-is. Numbers are untouched, so a negative amount stays a number.
 **LLM failure counter.** `analyze` and every scheduler tick count the messages
 whose model call failed (transport error, empty completion or an answer that is
 not the expected JSON). Those messages produce no transaction, so the run names
-them: `LLM failures: N messages` in the `analyze` summary and `, N LLM failures`
-in the scheduler log line, only when N is greater than zero.
+them: `LLM failures: N messages` in the `analyze` summary and in the
+`N LLM failures` field of the scheduler outcome line.
 
 ## Docker / Podman
 

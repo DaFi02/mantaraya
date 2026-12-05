@@ -240,6 +240,10 @@ func TestTickFetchesAnalyzesAndWritesCSV(t *testing.T) {
 	if !containsLine(rec.logLines(), "saved 1 transactions") {
 		t.Fatalf("logs = %v, want the tick summary", rec.logLines())
 	}
+	wantOutcome := "tick: fetched 2 new (0 skipped mbox, 0 errs), analyzed 1, saved 1 txs (0 LLM failures), 0 internal, 0 dups"
+	if !containsLine(rec.logLines(), wantOutcome) {
+		t.Fatalf("logs = %v, want the tick outcome line %q", rec.logLines(), wantOutcome)
+	}
 	if !containsLine(rec.warnLines(), "LLM") {
 		t.Fatalf("warnings = %v, want the missing-LLM warning of a deterministic-only run", rec.warnLines())
 	}
@@ -367,6 +371,60 @@ func TestTickRejectsOverlappingRun(t *testing.T) {
 	}
 }
 
+// TestTickFetchFailureKeepsTheOutcomeVisible covers the failed-fetch path: the
+// warning and the outcome line both name the stage (phase=fetch) and the error,
+// so a tick that dies before the analysis stays visible when only the outcome
+// stream reaches the log.
+func TestTickFetchFailureKeepsTheOutcomeVisible(t *testing.T) {
+	deps, rec := newTestDeps(t)
+	svc := newFakeService(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+	})
+	deps.OpenService = openService(svc)
+
+	err := New(deps).Tick(context.Background())
+	if err == nil {
+		t.Fatal("Tick() error = nil, want the fetch failure")
+	}
+	if !strings.Contains(err.Error(), "fetch messages") {
+		t.Fatalf("Tick() error = %v, want the failing step named", err)
+	}
+	if !containsLine(rec.warnLines(), "tick failed (phase=fetch): ") {
+		t.Fatalf("warnings = %v, want the phase=fetch warning", rec.warnLines())
+	}
+	if !containsLine(rec.logLines(), "tick: failed (phase=fetch): ") {
+		t.Fatalf("logs = %v, want the outcome line naming phase=fetch", rec.logLines())
+	}
+	if !containsLine(rec.logLines(), "fetch messages") {
+		t.Fatalf("logs = %v, want the outcome line carrying the error", rec.logLines())
+	}
+	if _, err := os.Stat(filepath.Join(deps.DataDir, "transactions.csv")); !os.IsNotExist(err) {
+		t.Fatalf("transactions.csv written despite the failed tick: %v", err)
+	}
+}
+
+// TestTickFailureOutsideTheNamedStagesKeepsThePlainWarning covers the previous
+// behaviour of a tick that dies in a step without a cause code: the warning is
+// still "tick failed: ..." (now emitted by Tick itself, which used to be the
+// run loop's job) and the outcome line repeats it.
+func TestTickFailureOutsideTheNamedStagesKeepsThePlainWarning(t *testing.T) {
+	deps, rec := newTestDeps(t)
+	deps.FormatsPath = filepath.Join(deps.DataDir, "missing-formats.json")
+
+	if err := New(deps).Tick(context.Background()); err == nil {
+		t.Fatal("Tick() error = nil, want the formats failure")
+	}
+	if !containsLine(rec.warnLines(), "tick failed: load formats: ") {
+		t.Fatalf("warnings = %v, want the plain tick-failed warning", rec.warnLines())
+	}
+	if containsLine(rec.warnLines(), "phase=") {
+		t.Fatalf("warnings = %v, want no cause code for a step outside fetch and analyze", rec.warnLines())
+	}
+	if !containsLine(rec.logLines(), "tick: failed: load formats: ") {
+		t.Fatalf("logs = %v, want the outcome line of the failed tick", rec.logLines())
+	}
+}
+
 // TestTickSkipsWithoutReadableCredentials covers the deployment safety: with
 // missing Gmail files the tick logs a warning and returns instead of failing
 // the serve process or opening an interactive login.
@@ -380,8 +438,11 @@ func TestTickSkipsWithoutReadableCredentials(t *testing.T) {
 		if err := New(deps).Tick(context.Background()); err != nil {
 			t.Fatalf("Tick() error = %v, want a silent skip", err)
 		}
-		if !containsLine(rec.warnLines(), "credentials") {
-			t.Fatalf("warnings = %v, want the unreadable-credentials warning", rec.warnLines())
+		if !containsLine(rec.warnLines(), "tick skipped (phase=credentials): ") {
+			t.Fatalf("warnings = %v, want the unreadable-credentials warning with its cause code", rec.warnLines())
+		}
+		if !containsLine(rec.logLines(), "tick: skipped (phase=credentials): ") {
+			t.Fatalf("logs = %v, want the skipped-tick outcome line", rec.logLines())
 		}
 		if _, err := os.Stat(filepath.Join(deps.DataDir, "transactions.csv")); !os.IsNotExist(err) {
 			t.Fatalf("transactions.csv written despite the skipped tick: %v", err)
@@ -398,8 +459,9 @@ func TestTickSkipsWithoutReadableCredentials(t *testing.T) {
 		if err := New(deps).Tick(context.Background()); err != nil {
 			t.Fatalf("Tick() error = %v, want a silent skip", err)
 		}
-		if !containsLine(rec.warnLines(), "token") {
-			t.Fatalf("warnings = %v, want the missing-token warning", rec.warnLines())
+		if !containsLine(rec.warnLines(), "tick skipped (phase=credentials): ") ||
+			!containsLine(rec.warnLines(), "token") {
+			t.Fatalf("warnings = %v, want the missing-token warning with its cause code", rec.warnLines())
 		}
 		if _, err := os.Stat(filepath.Join(deps.DataDir, "transactions.csv")); !os.IsNotExist(err) {
 			t.Fatalf("transactions.csv written despite the skipped tick: %v", err)
@@ -438,8 +500,8 @@ func TestTickReopensGmailServiceEachTick(t *testing.T) {
 	if err := s.Tick(context.Background()); err != nil {
 		t.Fatalf("first Tick() error = %v, want a silent skip", err)
 	}
-	if !containsLine(rec.warnLines(), "open Gmail service") {
-		t.Fatalf("warnings = %v, want the service-open warning", rec.warnLines())
+	if !containsLine(rec.warnLines(), "tick skipped (phase=credentials): open Gmail service") {
+		t.Fatalf("warnings = %v, want the service-open warning with its cause code", rec.warnLines())
 	}
 
 	if err := s.Tick(context.Background()); err != nil {

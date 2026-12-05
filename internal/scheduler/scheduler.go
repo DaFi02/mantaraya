@@ -44,6 +44,40 @@ const defaultLookbackMonths = 2
 // ErrBusy is returned by Tick when the previous tick is still running.
 var ErrBusy = errors.New("scheduler: a tick is already running")
 
+// Cause codes of a tick that did not save transactions: the stage that stopped
+// it, so the log names the reason instead of only the symptom.
+const (
+	phaseCredentials = "credentials"
+	phaseFetch       = "fetch"
+	phaseAnalyze     = "analyze"
+)
+
+// phaseError attaches the cause code of the stage that failed to the error it
+// wraps, so reporting a tick does not have to re-derive the stage.
+type phaseError struct {
+	phase string
+	err   error
+}
+
+// Error returns the message of the wrapped error, unchanged.
+func (e phaseError) Error() string { return e.err.Error() }
+
+// Unwrap exposes the wrapped error to errors.Is and errors.As.
+func (e phaseError) Unwrap() error { return e.err }
+
+// inPhase wraps err with the cause code of the stage that produced it.
+func inPhase(phase string, err error) error { return phaseError{phase: phase, err: err} }
+
+// causePhase returns the cause code of err, and "" when the failure did not
+// come from a stage this package names.
+func causePhase(err error) string {
+	var pe phaseError
+	if errors.As(err, &pe) {
+		return pe.phase
+	}
+	return ""
+}
+
 // Deps are the inputs of the scheduler. The values mirror the settings of the
 // serve command; the function fields exist so tests and the serve wiring can
 // replace the clock, the pacing and the Gmail service.
@@ -87,7 +121,8 @@ type Deps struct {
 	// OpenService opens the Gmail service. Nil reads the credentials at
 	// GmailCredentials and the token at GmailToken.
 	OpenService func(ctx context.Context) (*gmailapi.Service, error)
-	// Logf receives one line per finished tick. Nil drops them.
+	// Logf receives one line per finished tick: the outcome of a tick that ran,
+	// the cause of a skipped one and the phase of a failed one. Nil drops them.
 	Logf func(format string, args ...any)
 	// Warnf receives the skip reasons and warnings. Nil writes them to stderr
 	// with a WARN prefix.
@@ -164,9 +199,9 @@ func (s *Scheduler) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			if err := s.Tick(ctx); err != nil && !errors.Is(err, ErrBusy) {
-				s.deps.Warnf("tick failed: %v", err)
-			}
+			// Tick reports every finished tick on both channels itself; the loop
+			// only keeps the schedule.
+			_ = s.Tick(ctx)
 		}
 	}
 }
@@ -175,8 +210,10 @@ func (s *Scheduler) Run(ctx context.Context) error {
 //
 // It returns ErrBusy without touching anything when a tick is still running, and
 // nil when it deliberately skips a tick (unreadable Gmail credentials, a Gmail
-// service that cannot be opened): the reason is reported through Deps.Warnf. Any
-// other error names the step that failed.
+// service that cannot be opened): the cause code "credentials" and the reason
+// are reported through Deps.Warnf and Deps.Logf. Any other error names the step
+// that failed and is reported through both channels too, with the cause code of
+// its stage ("fetch", "analyze").
 func (s *Scheduler) Tick(ctx context.Context) error {
 	if !s.running.CompareAndSwap(false, true) {
 		s.deps.Warnf("tick skipped: a tick is already running")
@@ -184,7 +221,31 @@ func (s *Scheduler) Tick(ctx context.Context) error {
 	}
 	defer s.running.Store(false)
 
-	return s.tick(ctx)
+	err := s.tick(ctx)
+	if err != nil {
+		s.reportFailure(err)
+	}
+	return err
+}
+
+// reportFailure announces a failed tick on both channels: the warning keeps the
+// stderr contract and the outcome line keeps the tick visible when only one of
+// the streams reaches the log. Neither line carries email contents or tokens.
+func (s *Scheduler) reportFailure(err error) {
+	suffix := ""
+	if phase := causePhase(err); phase != "" {
+		suffix = " (phase=" + phase + ")"
+	}
+	s.deps.Warnf("tick failed%s: %v", suffix, err)
+	s.deps.Logf("tick: failed%s: %v", suffix, err)
+}
+
+// skip reports a tick that cannot run to completion and returns nil, which is
+// the deliberate-skip contract of Tick.
+func (s *Scheduler) skip(reason string) error {
+	s.deps.Warnf("tick skipped (phase=%s): %s", phaseCredentials, reason)
+	s.deps.Logf("tick: skipped (phase=%s): %s", phaseCredentials, reason)
+	return nil
 }
 
 // tick is the body of one cycle.
@@ -218,13 +279,11 @@ func (s *Scheduler) tick(ctx context.Context) error {
 	}
 
 	if reason := credentialsProblem(deps.GmailCredentials, deps.GmailToken); reason != "" {
-		deps.Warnf("tick skipped: %s", reason)
-		return nil
+		return s.skip(reason)
 	}
 	svc, err := deps.OpenService(ctx)
 	if err != nil {
-		deps.Warnf("tick skipped: open Gmail service: %v", err)
-		return nil
+		return s.skip(fmt.Sprintf("open Gmail service: %v", err))
 	}
 
 	var stats gmail.FetchStats
@@ -238,7 +297,7 @@ func (s *Scheduler) tick(ctx context.Context) error {
 		Warnf:      deps.Warnf,
 	})
 	if err != nil {
-		return fmt.Errorf("fetch messages: %w", err)
+		return inPhase(phaseFetch, fmt.Errorf("fetch messages: %w", err))
 	}
 	if deps.DB != nil {
 		for _, msg := range fetched {
@@ -263,7 +322,7 @@ func (s *Scheduler) tick(ctx context.Context) error {
 
 	txs, analyzeStats, err := agent.Analyze(ctx, s.chatClient(), financial, registry)
 	if err != nil {
-		return fmt.Errorf("analyze messages: %w", err)
+		return inPhase(phaseAnalyze, fmt.Errorf("analyze messages: %w", err))
 	}
 	agent.MarkInternalTransfers(txs, financial, flt.MyIdentifiers, registry.OwnAccountMarkers)
 	agent.FlagDuplicates(txs, deps.DedupWindow)
@@ -291,6 +350,20 @@ func (s *Scheduler) tick(ctx context.Context) error {
 	}
 	deps.Logf("saved %d transactions to %s (%d new messages fetched, %d skipped, %d errors%s)",
 		len(txs), target, len(fetched), stats.Skipped, stats.Errors, failureNote)
+	internal, dups := 0, 0
+	for _, tx := range txs {
+		if tx.InternalTransfer {
+			internal++
+		}
+		if tx.DuplicateOf != "" {
+			dups++
+		}
+	}
+	// The outcome line of every finished tick: one line naming what the fetch,
+	// the analysis and the save did, so a tick that fetched nothing or analyzed
+	// nothing is visible instead of looking like a quiet batch.
+	deps.Logf("tick: fetched %d new (%d skipped mbox, %d errs), analyzed %d, saved %d txs (%d LLM failures), %d internal, %d dups",
+		len(fetched), stats.Skipped, stats.Errors, analyzeStats.Total, len(txs), analyzeStats.LLMFailures, internal, dups)
 	s.publishVersion()
 	return nil
 }
