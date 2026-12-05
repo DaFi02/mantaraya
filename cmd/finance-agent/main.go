@@ -58,8 +58,10 @@ Commands:
            (same amount+currency+counterparty inside the dedup window) is
            marked duplicate_of. Both stay out of the net totals.
   report   write the ordered Markdown report from data/transactions.csv
-  serve    serve a local HTML view of data/transactions.csv
+  serve    serve the local HTML view of data/transactions.csv and the Android
+           notification webhook POST /v1/notifications on the same port
            (-addr sets the listen address, default $FINANCE_AGENT_WEB_ADDR or :8080)
+           The webhook is disabled (503) unless $FINANCE_AGENT_INGEST_TOKEN is set.
 
 Environment:
   FINANCE_AGENT_DATA_DIR           data dir for the local JSON store (default ./data)
@@ -74,6 +76,8 @@ Environment:
                                    (default 10); same amount+currency+counterparty
                                    inside it is flagged duplicate_of
   FINANCE_AGENT_WEB_ADDR           listen address for serve (default :8080)
+  FINANCE_AGENT_INGEST_TOKEN       bearer token of the notification webhook
+                                   (unset = webhook disabled with 503)
   .env in the current directory is loaded if present; exported env vars win.
 
 Run "finance-agent <command> -h" for command flags.
@@ -471,15 +475,27 @@ func defaultWebAddr() string {
 	return ":8080"
 }
 
-// runServe serves the HTML view of the classified transactions until the
-// server stops or the port cannot be bound.
+// runServe serves the HTML view of the classified transactions and the Android
+// notification webhook until the server stops or the port cannot be bound.
 func runServe(cfg config.Config, addr string, stdout io.Writer) error {
-	handler := web.Handler(web.Deps{DataDir: cfg.DataDir})
 	fmt.Fprintf(stdout, "serving http://localhost%s (Ctrl-C to stop)\n", addr)
-	if err := http.ListenAndServe(addr, handler); err != nil {
+	if err := http.ListenAndServe(addr, serveHandler(cfg)); err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
 	return nil
+}
+
+// serveHandler builds the single-process, single-port server of serve: the web
+// view and the notification webhook share the data dir, so an ingested
+// notification is picked up by the next analyze run.
+func serveHandler(cfg config.Config) http.Handler {
+	return web.NewMux(
+		web.Handler(web.Deps{DataDir: cfg.DataDir}),
+		web.IngestHandler(web.IngestDeps{
+			DataDir: cfg.DataDir,
+			Token:   os.Getenv(web.IngestEnvToken),
+		}),
+	)
 }
 
 // writeFileAtomic replaces path with data using a temporary file in the same

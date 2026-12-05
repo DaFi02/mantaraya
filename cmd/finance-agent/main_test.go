@@ -28,6 +28,7 @@ func setBaseEnv(t *testing.T, dataDir string) {
 	t.Setenv("FINANCE_AGENT_LLM_API_KEY", "")
 	t.Setenv("FINANCE_AGENT_LLM_MODEL", "")
 	t.Setenv("FINANCE_AGENT_DEDUP_WINDOW_MINUTES", "")
+	t.Setenv("FINANCE_AGENT_INGEST_TOKEN", "")
 }
 
 // chdirFormats makes a temporary working directory holding a copy of the

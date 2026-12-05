@@ -84,6 +84,7 @@ if present and exported variables win.
 | `FINANCE_AGENT_LLM_MODEL` | (none) | Chat model name, e.g. `gpt-4o-mini`. Required by `analyze`. |
 | `FINANCE_AGENT_DEDUP_WINDOW_MINUTES` | `10` | Duplicate window of `analyze`: a movement with the same amount, currency and counterparty inside this many minutes of an earlier one is flagged duplicate. |
 | `FINANCE_AGENT_WEB_ADDR` | `:8080` | Listen address of `serve`; the `-addr` flag overrides it. |
+| `FINANCE_AGENT_INGEST_TOKEN` | (none) | Bearer token of the `POST /v1/notifications` webhook served by `serve`. Unset means the webhook answers `503` and is disabled; the web view keeps working. |
 
 `auth`, `fetch`, `report` and `serve` never read the LLM settings, so they keep
 working while the API details are unset. `analyze` fails fast and names the
@@ -367,7 +368,9 @@ expense totals, report them on their own lines/cards, and mark their rows
 
 ## Running the web view
 
-`serve` starts a local, read-only HTML page built from `data/transactions.csv`:
+`serve` starts a local, read-only HTML page built from `data/transactions.csv`
+and, on the same port, the Android notification webhook described in the next
+section. The page shows
 summary cards with the transaction count, the income and expense counts and
 totals per currency, and a table of every transaction sorted by date, newest
 first. Internal transfers and duplicates are listed with an `internal` or
@@ -387,6 +390,114 @@ FINANCE_AGENT_WEB_ADDR=:9000 finance-agent serve
 ```
 
 Press Ctrl-C to stop it.
+
+## Android notifications (webhook)
+
+Android notification-catcher apps (MacroDroid, Tasker) can forward a phone
+notification to the same `serve` process. The webhook is deliberately dumb and
+fast: it validates, deduplicates and appends the notification to
+`data/messages.json`. It does not parse amounts or call a model. The next
+`analyze` run reads those messages from the store and extracts them through
+`formats.json` exactly like an email, so the listen-only ingestion path stays
+independent from the slower analysis path.
+
+The endpoint is `POST /v1/notifications` on the `serve` port.
+
+### Authentication
+
+The request needs `Authorization: Bearer <token>`. The token is the
+`FINANCE_AGENT_INGEST_TOKEN` environment variable of the server, compared in
+constant time.
+
+| Situation | Status | Body |
+| --- | --- | --- |
+| `FINANCE_AGENT_INGEST_TOKEN` unset | `503` | `{"ok":false,"error":"ingest disabled: FINANCE_AGENT_INGEST_TOKEN not set"}` |
+| missing or wrong token | `401` | `{"ok":false,"error":"unauthorized"}` |
+| accepted | `200` | `{"ok":true,"dup":false}` |
+| already seen within one hour | `200` | `{"ok":true,"dup":true}` and no store write |
+
+The web UI is never disabled by the token: without it, `GET /` still renders
+`data/transactions.csv`.
+
+### Payload
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `app_package` | string, required | Android package that posted the notification. Stored as `android:<app_package>` in the message `From`. |
+| `title` | string | Notification title; stored as the message `Subject`. Truncated to 8 KB on a UTF-8 boundary. |
+| `text` | string | Notification text; stored as the message `BodyText`. Truncated to 8 KB on a UTF-8 boundary. |
+| `posted_at` | int64 Unix milliseconds, optional | Notification time; defaults to the server clock. Rejected when it differs from the server clock by more than 10 minutes. |
+| `event_id` | string, optional | Client dedup key. When absent the server derives it as `sha256(app_package\|title\|text\|posted_at/60000)`, so the same text inside one minute is one event. |
+
+Unknown fields are ignored. The whole body is capped at 32 KB (`413` beyond
+that) and malformed JSON gets `400` with
+`{"ok":false,"error":"invalid JSON: ..."}`. Every accepted notification is
+appended atomically with `MergeMessages`, with ID `notif-` plus the first 16 hex
+characters of the event-key digest.
+
+Deduplication is an in-memory LRU of 5000 event keys for the process lifetime:
+a key seen within one hour answers `dup:true` and the store is not touched.
+Restarting `serve` clears it. Rate limiting is a per-IP token bucket of 20
+requests per minute; beyond it the endpoint answers `429`.
+
+### MacroDroid example
+
+In a MacroDroid "HTTP Request" action set the method to `POST`, the URL to
+`http://<server>:8080/v1/notifications`, the header
+`Authorization: Bearer <token>` and this JSON body, using MacroDroid's magic
+text for the notification fields:
+
+```json
+{
+  "app_package": "[notification_package]",
+  "title": "[notification_title]",
+  "text": "[notification_text]",
+  "posted_at": [notification_time]
+}
+```
+
+The same request with `curl`:
+
+```sh
+curl -sS -X POST http://localhost:8080/v1/notifications \
+  -H "Authorization: Bearer $FINANCE_AGENT_INGEST_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"app_package":"com.bcp.innovacxion.yapeapp","title":"Yape: pagaste S/ 25.00","text":"Pagaste S/ 25.00 a Juan Perez.","posted_at":'"$(date +%s%3N)"'}'
+```
+
+After one or more notifications land in the store, run `analyze` and `report` as
+usual. `senders` lists them under the `android:<package>` sender so
+`filters.json` can include or exclude an app.
+
+## Docker / Podman
+
+The repository ships a portable multi-stage `Dockerfile`: a `golang:1.27-alpine`
+build with `CGO_ENABLED=0` and `-trimpath`, and a
+`gcr.io/distroless/static:nonroot` runtime holding only the static binary and
+`formats.json`. No architecture-specific binaries are used.
+
+```sh
+podman build -t finance-agent:dev .
+podman run --rm -p 8080:8080 \
+  -e FINANCE_AGENT_INGEST_TOKEN=change-me \
+  -v "$PWD/data:/app/data" \
+  finance-agent:dev
+```
+
+`CMD` is `serve`, so the web view is at <http://localhost:8080> and the webhook
+at `/v1/notifications`. The default data directory is `./data`, which is
+`/app/data` inside the image: mount your local `data/` there so the store
+survives the container. The image runs as the distroless `nonroot` user
+(uid 65532), so that directory must be writable by it; with rootless Podman:
+
+```sh
+podman unshare chown -R 65532:65532 data
+```
+
+To run `analyze` in the container, pass the LLM variables and the Gmail files
+too, for example `-e FINANCE_AGENT_LLM_BASE_URL=... -e FINANCE_AGENT_LLM_MODEL=...
+-v "$PWD/credentials.json:/app/credentials.json:ro"`. `formats.json` is already
+in the image and is read from `/app` (the working directory).
 
 ## Privacy
 

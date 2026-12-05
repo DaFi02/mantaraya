@@ -14,6 +14,7 @@ an ordered report (Markdown + CSV) that a future dashboard will consume.
 - S6 (2026-12-03): "haz una web algo sencilla" — a simple web view of the existing data: Go stdlib-only HTTP server listing transactions from data/transactions.csv with basic totals. No external web frameworks.
 - S7 (2026-12-03): "ver que correos valen y que no y luego filtrar para que las siguientes corridas sean mucho mas rapidas sencillas y precisas" — sender-level parametrization: filters.json with exclude_senders/include_senders (substring match on From), a `senders` command listing stored senders with counts to inform the file, filters applied in fetch (skip download) and analyze (skip LLM) with order exclude > include > heuristic.
 - S8 (2026-12-03): "tenemos que parametrizarlo y alistarlo por si se agrega un banco la IA lo detecte rapido" — deterministic amount extraction in Go (regex-first) with a data-driven format registry (formats.json) so a new bank is added by editing JSON, not code; LLM is fallback for unknown formats and semantic fields; internal transfers between own accounts (my_identifiers in filters.json) do not count as net expense; duplicates (same amount+counterparty within a time window) are flagged duplicate_of; report shows net external expense; validated against real store data: 153 amounts missed by pure-LLM, 27 internal transfers, 4 duplicate pairs.
+- S9 (2026-12-03): Android notification ingestion over HTTP — webhook POST /v1/notifications with bearer token, deterministic parse through formats.json, dedup, no pub/sub
 
 ## Tasks
 
@@ -25,6 +26,7 @@ an ordered report (Markdown + CSV) that a future dashboard will consume.
 - T9 S6 — route: worker — done — commit: 4fd19e7 — `serve` web subcommand (stdlib-only HTML view of transactions.csv)
 - T10 S7 — route: worker — done — commit: 83a46d5 — sender filters: internal/agent filter file (filters.json exclude/include senders), `senders` command (per-sender counts from store), filters applied in fetch (skip download) and analyze (skip LLM), help/README docs
 - T12 S8 — route: worker — deterministic Go extraction with parametric format registry (formats.json), internal-transfer detection via my_identifiers, duplicate flagging (amount+counterparty+window), LLM fallback only, net-expense report [commit: pending]
+- T13 S9 — route: worker — ingestion webhook + Dockerfile [commit: pending]
 
 ## Log
 
