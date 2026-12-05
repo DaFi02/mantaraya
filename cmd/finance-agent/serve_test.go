@@ -250,6 +250,12 @@ func TestServeConnectRoutes(t *testing.T) {
 	if strings.Contains(string(page), "shh-secret") {
 		t.Fatalf("connect body echoes the client secret: %s", page)
 	}
+	t.Setenv("FINANCE_AGENT_INGEST_TOKEN", "deployed-token")
+	rec := httptest.NewRecorder()
+	serveHandler(cfg).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/connect", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("connect without bearer status = %d, want %d", rec.Code, http.StatusUnauthorized)
+	}
 
 	callback, err := http.Get(srv.URL + web.ConnectCallbackPath + "?state=forged")
 	if err != nil {

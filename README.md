@@ -89,7 +89,7 @@ if present and exported variables win.
 | `FINANCE_AGENT_LLM_MODEL` | (none) | Chat model name, e.g. `gpt-4o-mini`. Required by `analyze`. |
 | `FINANCE_AGENT_DEDUP_WINDOW_MINUTES` | `10` | Duplicate window of `analyze`: a movement with the same amount, currency and counterparty inside this many minutes of an earlier one is flagged duplicate. |
 | `FINANCE_AGENT_WEB_ADDR` | `:8080` | Listen address of `serve`; the `-addr` flag overrides it. |
-| `FINANCE_AGENT_INGEST_TOKEN` | (none) | Bearer token of the `POST /v1/notifications` webhook served by `serve`. Unset means the webhook answers `503` and is disabled; the web view keeps working. |
+| `FINANCE_AGENT_INGEST_TOKEN` | (none) | Bearer token of the `POST /v1/notifications` webhook and of the `GET /connect` Gmail routes, both served by `serve`. Unset means the webhook answers `503` and the connect page is served unprotected with a warning; the read-only web view keeps working. |
 | `FINANCE_AGENT_CRON_HOURS` | (none = off) | Hours between the Gmail scheduler ticks of `serve`, fractions allowed (`0.5` = every 30 minutes). `6` fetches and analyzes four times a day. `0` or unset leaves the scheduler off; see [Scheduler mode](#scheduler-mode-pull-based-gmail). |
 | `FINANCE_AGENT_CRON_MAX_RESULTS` | `200` | New messages one scheduler tick fetches at most, so a first tick on a large mailbox stays bounded. |
 | `FINANCE_AGENT_DATABASE_URL` | (none) | PostgreSQL connection string. When set, PostgreSQL is the source of truth and the local files become a fallback/export. |
@@ -139,10 +139,7 @@ PostgreSQL connection string and PostgreSQL becomes the source of truth instead:
   disabled or still empty.
 - The first time a database boots with no transaction, an existing
   `data/transactions.csv` is imported once and never again. After that the CSV
-  is only an export: database mode does not rewrite it. `report` still reads
-  `data/transactions.csv`, so a fully database-backed deployment needs to export
-  the table to that file before running it (a dedicated export flag is not
-  implemented yet).
+  is only an export: database mode does not rewrite it. `report` reads the table.
 - A database that cannot be opened or migrated logs a `WARN` and the command
   continues in file mode, so an outage never keeps the agent from starting.
 
@@ -511,13 +508,24 @@ later ingest or tick event).
 
 A deployed `serve` has no terminal, so it cannot run the loopback flow of
 `finance-agent auth`. The dashboard offers the standard browser consent flow
-instead:
+instead. Both routes need the server's `FINANCE_AGENT_INGEST_TOKEN`: the callback
+stores the grant the scheduler then uses, so an unprotected callback would let a
+remote caller replace it. The token is only accepted in the `Authorization`
+header, never in the query string, and a missing or wrong one answers an HTML
+`401`. Without the variable the routes stay open for local development and the
+page shows a red **Unprotected** banner.
 
-1. Open `https://<your-host>/connect`. The page prints the exact redirect URI it
-   will use, for example `https://gastos.example.com/connect/callback`. It is
+```sh
+curl -sS -H "Authorization: Bearer $FINANCE_AGENT_INGEST_TOKEN" \
+  -L https://<your-host>/connect | grep -o 'https://accounts.google.com/[^"]*'
+```
+
+1. Open the consent URL that command printed. The page prints the exact redirect
+   URI it will use, for example `https://gastos.example.com/connect/callback`. It is
    derived from the host the browser reached the server on - `X-Forwarded-Proto`
    and `X-Forwarded-Host` when the HTTPS proxy sets them, the request host
    otherwise - so the deployment behind the proxy decides the scheme and host.
+
 2. Add that exact URI to the OAuth client in the Google Cloud Console: **APIs &
    Services -> Credentials -> your OAuth client -> Authorized redirect URIs ->
    Add URI**. A **Desktop app** client accepts a redirect URI it did not ship
@@ -527,12 +535,15 @@ instead:
    `https://www.googleapis.com/auth/gmail.readonly` (read mail) and
    `https://www.googleapis.com/auth/userinfo.email` (which account it is). It
    never modifies, sends or deletes mail.
-4. Google redirects back to `/connect/callback`. The server validates the
-   anti-CSRF `state` it issued (single use, ten-minute lifetime), exchanges the
-   code with the same redirect URI and stores the token at
-   `FINANCE_AGENT_GMAIL_TOKEN` (`/data/token.json` on the persistent volume) with
-   mode 0600, atomically. The page confirms the connection and links back to the
-   dashboard.
+4. Google redirects back to `/connect/callback`. That browser request carries no
+   `Authorization` header, so a protected deployment answers `401` and stores
+   nothing: copy the callback URL from the address bar and replay it with the
+   token. The server validates the anti-CSRF `state` it issued (single use,
+   ten-minute lifetime), exchanges the code with the same redirect URI and stores
+   the token at `FINANCE_AGENT_GMAIL_TOKEN` (`/data/token.json` on the persistent
+   volume) with mode 0600, atomically. The page confirms the connection and links
+   back to the dashboard; unprotected local-dev mode completes the redirect by
+   itself.
 
 `access_type=offline` plus `prompt=consent` make Google return a refresh token
 every time, so later refreshes never ask again. Once a token is stored, `/connect`

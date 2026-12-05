@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"html/template"
 	"net/http"
 	"strings"
@@ -24,6 +25,8 @@ type ConnectDeps struct {
 	// TokenPath is where a successful connect stores the token that the
 	// scheduler refreshes from.
 	TokenPath string
+	// Token is IngestEnvToken's bearer, required by both routes; empty is open.
+	Token string
 }
 
 // ExchangeFunc performs the authorization-code exchange of the callback. It is
@@ -45,11 +48,31 @@ type connectHandler struct {
 }
 
 func (h *connectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// The callback stores the grant the scheduler then uses, so both routes need
+	// the ingest bearer token; without it the page warns that it is unprotected.
+	if h.deps.Token != "" && !bearerAuthorized(r, h.deps.Token) {
+		h.render(w, http.StatusUnauthorized, "outcome", connectOutcome{
+			Heading: "Unauthorized", Message: "Send the bearer token of " + IngestEnvToken + " in the Authorization header; it is never accepted in the query string.",
+		})
+		return
+	}
+
 	if r.URL.Path == ConnectCallbackPath {
 		h.serveCallback(w, r)
 		return
 	}
 	h.servePage(w, r)
+}
+
+// bearerAuthorized checks the Authorization bearer header in constant time, like
+// the ingest webhook; a query-string token never matches.
+func bearerAuthorized(r *http.Request, token string) bool {
+	scheme, presented, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return false
+	}
+	presented = strings.TrimSpace(presented)
+	return subtle.ConstantTimeCompare([]byte(presented), []byte(token)) == 1
 }
 
 // servePage shows the consent link, or the already-connected state with its
@@ -61,6 +84,7 @@ func (h *connectHandler) servePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	page := connectPage{RedirectURI: redirectURI, Unprotected: h.deps.Token == ""}
 	if r.URL.Query().Get("reconnect") == "" {
 		tok, err := gmail.StoredToken(h.deps.TokenPath)
 		if err != nil {
@@ -68,7 +92,8 @@ func (h *connectHandler) servePage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if tok != nil && tok.RefreshToken != "" {
-			h.render(w, http.StatusOK, "page", connectPage{Connected: true, RedirectURI: redirectURI})
+			page.Connected = true
+			h.render(w, http.StatusOK, "page", page)
 			return
 		}
 	}
@@ -78,7 +103,8 @@ func (h *connectHandler) servePage(w http.ResponseWriter, r *http.Request) {
 		h.renderFailure(w, http.StatusInternalServerError, err, false, redirectURI)
 		return
 	}
-	h.render(w, http.StatusOK, "page", connectPage{ConsentURL: consentURL, RedirectURI: redirectURI})
+	page.ConsentURL = consentURL
+	h.render(w, http.StatusOK, "page", page)
 }
 
 // serveCallback exchanges the authorization code and stores the token, so the
@@ -136,6 +162,9 @@ type connectPage struct {
 	ConsentURL string
 	// RedirectURI is the URI the OAuth client must have registered.
 	RedirectURI string
+	// Unprotected is true when no bearer token is configured, so the page warns
+	// that anyone who reaches it can replace the stored grant.
+	Unprotected bool
 }
 
 // connectOutcome is the result page of the callback.
@@ -168,6 +197,8 @@ const connectTemplates = `{{define "style"}}<!DOCTYPE html>
   code { color: #9fd3a7; word-break: break-all; }
   .button { display: inline-block; padding: .55rem 1rem; border-radius: .4rem;
             background: #2b5bdc; color: #fff; text-decoration: none; font-weight: 600; }
+  .warning { padding: .75rem 1rem; border: 1px solid #d9534f; border-radius: .4rem;
+             background: #3b1d1f; color: #ffd7d7; }
   .hint { color: #8b93a7; }
 </style>
 </head>
@@ -177,6 +208,11 @@ const connectTemplates = `{{define "style"}}<!DOCTYPE html>
 </body>
 </html>
 {{end}}{{define "page"}}{{template "style"}}
+{{if .Unprotected}}
+<p class="warning"><strong>Unprotected:</strong> FINANCE_AGENT_INGEST_TOKEN is not set, so
+anyone can replace the stored Gmail grant. Set it in production: these routes then
+need <code>Authorization: Bearer &lt;token&gt;</code>.</p>
+{{end}}
 <h1>Connect Gmail</h1>
 {{if .Connected}}
 <p>Gmail already connected: an authorized token is stored and the scheduler

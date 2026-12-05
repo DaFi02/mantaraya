@@ -24,13 +24,20 @@ const connectCredentials = `{"client_id": "id", "client_secret": "shh-connect-se
 // holding credentials.json, and returns it with the token path of that volume.
 func newConnectHandler(t *testing.T) (http.Handler, string) {
 	t.Helper()
+	return newConnectHandlerWithToken(t, "")
+}
+
+// newConnectHandlerWithToken builds it with token as the bearer both routes
+// require, like a deployment that sets the ingest token.
+func newConnectHandlerWithToken(t *testing.T, token string) (http.Handler, string) {
+	t.Helper()
 	dir := t.TempDir()
 	credentialsPath := filepath.Join(dir, "credentials.json")
 	if err := os.WriteFile(credentialsPath, []byte(connectCredentials), 0o600); err != nil {
 		t.Fatalf("write credentials: %v", err)
 	}
 	tokenPath := filepath.Join(dir, "token.json")
-	return ConnectHandler(ConnectDeps{CredentialsPath: credentialsPath, TokenPath: tokenPath}), tokenPath
+	return ConnectHandler(ConnectDeps{CredentialsPath: credentialsPath, TokenPath: tokenPath, Token: token}), tokenPath
 }
 
 // writeStoredToken stores a token the connect page reads as the current grant.
@@ -40,6 +47,41 @@ func writeStoredToken(t *testing.T, tokenPath, refreshToken string) {
 		WithExtra(map[string]any{"scope": gmail.Scope})
 	if err := gmail.Persist(tok, tokenPath); err != nil {
 		t.Fatalf("Persist() error = %v", err)
+	}
+}
+
+// connectToken is the deployment's bearer token, like IngestEnvToken.
+const connectToken = "connect-bearer-token"
+
+// TestConnectRequiresBearerToken covers the auth of both connect routes: a missing
+// or wrong token and a query-string token answer an HTML 401 and store nothing.
+func TestConnectRequiresBearerToken(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, token, want string
+		status                  int
+	}{
+		{"missing page token", ConnectPath, "", "Unauthorized", http.StatusUnauthorized},
+		{"wrong page token", ConnectPath, "wrong-token", "Unauthorized", http.StatusUnauthorized},
+		{"page query token", ConnectPath + "?token=" + connectToken, "", "Unauthorized", http.StatusUnauthorized},
+		{"missing callback token", ConnectCallbackPath + "?state=s&code=c", "", "Unauthorized", http.StatusUnauthorized},
+		{"callback query token", ConnectCallbackPath + "?state=s&code=c&token=" + connectToken, "", "Unauthorized", http.StatusUnauthorized},
+		{"page with bearer", ConnectPath, connectToken, "accounts.google.com/o/oauth2/auth", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, tokenPath := newConnectHandlerWithToken(t, connectToken)
+			req := httptest.NewRequest(http.MethodGet, "https://finanzas.example.com"+tc.path, nil)
+			if tc.token != "" {
+				req.Header.Set("Authorization", "Bearer "+tc.token)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if body := rec.Body.String(); rec.Code != tc.status || !strings.Contains(body, tc.want) {
+				t.Fatalf("status = %d body =\n%s\nwant %d with %q", rec.Code, body, tc.status, tc.want)
+			}
+			if _, err := os.Stat(tokenPath); err == nil {
+				t.Fatal("grant stored for a request that must not store one")
+			}
+		})
 	}
 }
 
@@ -65,6 +107,9 @@ func TestConnectPageOffersConsentLink(t *testing.T) {
 		"https://finanzas.example.com/connect/callback",
 		"gmail.readonly",
 		"Authorized redirect URIs",
+		// Without the token the page stays usable for local development and
+		// warns that it is unprotected.
+		"Unprotected", IngestEnvToken,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("body =\n%s\nwant it to contain %q", body, want)

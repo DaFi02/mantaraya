@@ -312,3 +312,31 @@ func TestAnalyzeReadsDatabaseAndWritesDatabase(t *testing.T) {
 		t.Fatalf("transactions.csv written in database mode: %v", err)
 	}
 }
+
+// TestReportReadsDatabase covers the report half of the database mode: with a
+// database configured report renders the table, not the CSV analyze stops writing.
+func TestReportReadsDatabase(t *testing.T) {
+	dbStore, dsn := openWiringDatabase(t)
+	dataDir := t.TempDir()
+	setBaseEnv(t, dataDir)
+	t.Setenv("FINANCE_AGENT_DATABASE_URL", dsn)
+
+	if err := dbStore.UpsertTransactions(context.Background(), []agent.Transaction{{
+		ID:           "tx-report",
+		EmailDate:    time.Date(2026, 11, 3, 9, 0, 0, 0, time.UTC),
+		Direction:    agent.DirectionExpense,
+		AmountCents:  4500,
+		Currency:     "PEN",
+		Counterparty: "Database report counterparty",
+		Source:       "yape",
+	}}); err != nil {
+		t.Fatalf("UpsertTransactions() error = %v", err)
+	}
+	var stdout, stderr bytes.Buffer
+	if err := run([]string{"report"}, &stdout, &stderr); err != nil {
+		t.Fatalf("run(report) error = %v, stderr = %q", err, stderr.String())
+	}
+	if want := "| 2026-11-03 | yape | expense | Database report counterparty | S/ 45.00 | PEN |"; !strings.Contains(stdout.String(), want) {
+		t.Fatalf("report stdout =\n%s\nwant it to contain %q", stdout.String(), want)
+	}
+}

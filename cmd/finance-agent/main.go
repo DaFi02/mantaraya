@@ -61,7 +61,7 @@ Commands:
            own_account_markers flag internal transfers, and a duplicate
            (same amount+currency+counterparty inside the dedup window) is
            marked duplicate_of. Both stay out of the net totals.
-  report   write the ordered Markdown report from data/transactions.csv
+  report   write the ordered Markdown report from the configured source of truth
   serve    serve the local HTML view of the classified transactions, the Android
            notification webhook POST /v1/notifications and the event stream
            GET /events on the same port
@@ -225,7 +225,7 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) error {
 	case "senders":
 		return runSenders(cfg, stdout)
 	case "report":
-		return runReport(cfg, stdout)
+		return runReport(cfg, dbStore, stdout)
 	case "serve":
 		return runServe(cfg, dbStore, addr, stdout, stderr)
 	}
@@ -586,18 +586,8 @@ func printSenders(w io.Writer, stats []senderStat) {
 
 // runReport reads the classified transactions, prints the Markdown report to
 // stdout and replaces data/report.md with the same content.
-func runReport(cfg config.Config, stdout io.Writer) error {
-	path := filepath.Join(cfg.DataDir, "transactions.csv")
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("report: no transactions data in %s: run \"finance-agent analyze\" first", path)
-	}
-	if err != nil {
-		return fmt.Errorf("report: %w", err)
-	}
-	defer f.Close()
-
-	txs, err := agent.ReadCSV(f)
+func runReport(cfg config.Config, dbStore *db.Store, stdout io.Writer) error {
+	txs, err := loadReportTransactions(cfg, dbStore)
 	if err != nil {
 		return fmt.Errorf("report: %w", err)
 	}
@@ -613,6 +603,27 @@ func runReport(cfg config.Config, stdout io.Writer) error {
 		return fmt.Errorf("report: %w", err)
 	}
 	return nil
+}
+
+// loadReportTransactions returns the rows of the configured source of truth: the
+// table with a database, the CSV otherwise or when that load fails.
+func loadReportTransactions(cfg config.Config, dbStore *db.Store) ([]agent.Transaction, error) {
+	if dbStore != nil {
+		if txs, err := dbStore.ListTransactions(context.Background(), db.Filter{}); err == nil {
+			return txs, nil
+		}
+	}
+
+	path := filepath.Join(cfg.DataDir, "transactions.csv")
+	f, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("no transactions data in %s: run \"finance-agent analyze\" first", path)
+		}
+		return nil, err
+	}
+	defer f.Close()
+	return agent.ReadCSV(f)
 }
 
 // envWebAddr overrides the default listen address of the serve command.
@@ -710,6 +721,7 @@ func serveHandlerWithDB(cfg config.Config, dbStore *db.Store) http.Handler {
 		web.ConnectHandler(web.ConnectDeps{
 			CredentialsPath: cfg.GmailCredentials,
 			TokenPath:       cfg.GmailToken,
+			Token:           os.Getenv(web.IngestEnvToken),
 		}),
 	)
 }
