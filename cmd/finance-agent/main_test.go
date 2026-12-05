@@ -22,6 +22,7 @@ func setBaseEnv(t *testing.T, dataDir string) {
 	t.Helper()
 	t.Setenv("FINANCE_AGENT_DATA_DIR", dataDir)
 	t.Setenv("FINANCE_AGENT_GMAIL_CREDENTIALS", filepath.Join(dataDir, "credentials.json"))
+	t.Setenv("FINANCE_AGENT_GMAIL_CREDENTIALS_B64", "")
 	t.Setenv("FINANCE_AGENT_GMAIL_TOKEN", filepath.Join(dataDir, "token.json"))
 	t.Setenv("FINANCE_AGENT_MONTHS", "2")
 	t.Setenv("FINANCE_AGENT_LLM_BASE_URL", "")

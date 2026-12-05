@@ -77,6 +77,7 @@ if present and exported variables win.
 | --- | --- | --- |
 | `FINANCE_AGENT_DATA_DIR` | `./data` | Directory for the local store, `transactions.csv` and `report.md`. |
 | `FINANCE_AGENT_GMAIL_CREDENTIALS` | `./credentials.json` | OAuth2 credentials: Google's downloaded desktop client JSON, or a flat `{client_id, client_secret, refresh_token}` JSON, which skips the browser login. |
+| `FINANCE_AGENT_GMAIL_CREDENTIALS_B64` | (none) | Base64 of the credentials JSON. On the first run, when the credentials path is missing, finance-agent decodes it and writes that file with mode 0600. |
 | `FINANCE_AGENT_GMAIL_TOKEN` | `./token.json` | Cached OAuth2 token of the browser flow; written by `auth` with mode 0600 and refreshed automatically. Not used by the flat credentials layout. |
 | `FINANCE_AGENT_MONTHS` | `2` | Lookback window, in months, for `fetch` (must be >= 1). |
 | `FINANCE_AGENT_LLM_BASE_URL` | (none) | OpenAI-compatible API root, e.g. `https://api.example.com/v1`. Required by `analyze`. |
@@ -91,6 +92,15 @@ if present and exported variables win.
 `auth`, `fetch`, `report` and `serve` never read the LLM settings, so they keep
 working while the API details are unset. `analyze` fails fast and names the
 missing variable.
+
+On a deployment that cannot upload files to the persistent volume (for example
+NaN Apps), set `FINANCE_AGENT_GMAIL_CREDENTIALS_B64` to the base64 encoding of
+the credentials JSON and point `FINANCE_AGENT_GMAIL_CREDENTIALS` at a path on
+that volume, such as `/data/credentials.json`. The first run decodes it, creates
+the parent directory and writes the file atomically with mode 0600; an existing
+file always wins, so a restart or a manually rotated file is never overwritten,
+and the value is never logged. Keep both the decoded file and the base64 value
+private.
 
 The default file names are ignored by git (`.gitignore` covers
 `data/`, `credentials.json` and `token.json`), but keep the token and the

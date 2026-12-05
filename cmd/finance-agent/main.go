@@ -21,6 +21,7 @@ import (
 	"github.com/joho/godotenv"
 
 	"finance-agent/internal/agent"
+	"finance-agent/internal/boot"
 	"finance-agent/internal/config"
 	"finance-agent/internal/filters"
 	"finance-agent/internal/formats"
@@ -74,6 +75,8 @@ Environment:
   FINANCE_AGENT_DATA_DIR           data dir for the local JSON store (default ./data)
   FINANCE_AGENT_GMAIL_CREDENTIALS  OAuth2 client credentials file (default ./credentials.json);
                                    Google desktop JSON or flat {client_id,client_secret,refresh_token} JSON (skips browser login)
+  FINANCE_AGENT_GMAIL_CREDENTIALS_B64  base64 JSON credentials materialized at the
+                                   FINANCE_AGENT_GMAIL_CREDENTIALS path on first run if missing
   FINANCE_AGENT_GMAIL_TOKEN        cached OAuth2 token file (default ./token.json)
   FINANCE_AGENT_MONTHS             lookback window in months (default 2)
   FINANCE_AGENT_LLM_BASE_URL       OpenAI-compatible API root, e.g. https://host/v1 (required by analyze)
@@ -105,6 +108,11 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) error {
 	if err := loadDotEnv(); err != nil {
 		return err
+	}
+
+	// Materialize optional boot files before any command reads its config.
+	if err := boot.Materialize(); err != nil {
+		return fmt.Errorf("boot: %w", err)
 	}
 
 	if len(args) == 0 {
