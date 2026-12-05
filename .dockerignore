@@ -1,0 +1,16 @@
+# Local data and secrets never belong in the image.
+data/
+.env
+.env*
+credentials.json
+token.json
+*client_secret_*.json
+gmail.json
+gmail_cliente.json
+
+# Tests are not needed to build the binary.
+*_test.go
+
+# Version control metadata.
+.git
+.gitignore
