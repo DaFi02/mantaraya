@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -90,7 +91,22 @@ func ConnectURL(req *http.Request, credentialsPath string) (string, error) {
 	// AccessTypeOffline makes Google return a refresh token and prompt=consent
 	// makes it return one again on a reconnect, so a stored token keeps the
 	// scheduler refreshing without asking the user a second time.
-	return cfg.AuthCodeURL(state, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent")), nil
+	link := cfg.AuthCodeURL(state, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"))
+
+	// url.Values.Encode writes the scope separator as '+'. The connect page
+	// renders this link in an href, where html/template escapes a '+' to
+	// &#43;, so rewrite the scope as a percent-encoded space that the attribute
+	// escaping leaves untouched. Every other parameter stays as AuthCodeURL
+	// encoded it, state included.
+	u, err := url.Parse(link)
+	if err != nil {
+		return "", fmt.Errorf("gmail: parse consent URL: %w", err)
+	}
+	q := u.Query()
+	q.Del("scope")
+	u.RawQuery = q.Encode() + "&" + strings.ReplaceAll(
+		url.Values{"scope": {strings.Join(ConnectScopes, " ")}}.Encode(), "+", "%20")
+	return u.String(), nil
 }
 
 // ConnectRedirectURI derives the redirect URI from the request that started a

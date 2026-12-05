@@ -83,6 +83,25 @@ func TestConnectURLBuildsGoogleConsent(t *testing.T) {
 		t.Errorf("consent URL carries the client secret: %q", link)
 	}
 
+	// The link goes into an href of the connect page, where html/template
+	// escapes a '+' to &#43;, so the separator of the two scopes must be the
+	// percent-encoded space and never a literal '+'.
+	rawScope := ""
+	for _, param := range strings.Split(u.RawQuery, "&") {
+		if value, ok := strings.CutPrefix(param, "scope="); ok {
+			rawScope = value
+		}
+	}
+	if rawScope == "" {
+		t.Fatalf("consent URL %q has no scope parameter", link)
+	}
+	if strings.Contains(rawScope, "+") {
+		t.Errorf("raw scope = %q, want no literal '+', which the connect page renders as &#43;", rawScope)
+	}
+	if want := url.QueryEscape(Scope) + "%20" + url.QueryEscape(ScopeEmail); rawScope != want {
+		t.Errorf("raw scope = %q, want %q", rawScope, want)
+	}
+
 	state := q.Get("state")
 	raw, err := hex.DecodeString(state)
 	if err != nil {
