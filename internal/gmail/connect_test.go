@@ -295,6 +295,70 @@ func TestConnectURLAcceptsGoogleCredentials(t *testing.T) {
 	}
 }
 
+// TestConsumeStateClaimsIssuedState covers the gate the deployed callback route
+// runs before the code exchange: the state ConnectURL remembered is reported
+// with the redirect URI of its consent URL, the second callback carrying it is
+// refused, and the claimed request stays available for Exchange, which validates
+// the state again and removes it.
+func TestConsumeStateClaimsIssuedState(t *testing.T) {
+	path := writeCredentials(t, flatCredentialsJSON)
+	link, err := ConnectURL(httptest.NewRequest(http.MethodGet, "https://finanzas.example.com/connect", nil), path)
+	if err != nil {
+		t.Fatalf("ConnectURL() error = %v, want nil", err)
+	}
+	state := stateOf(t, link)
+
+	redirectURI, ok := ConsumeState(state)
+	if !ok {
+		t.Fatal("ConsumeState() ok = false, want the state ConnectURL remembered")
+	}
+	if want := "https://finanzas.example.com/connect/callback"; redirectURI != want {
+		t.Fatalf("ConsumeState() redirect URI = %q, want %q", redirectURI, want)
+	}
+
+	if _, ok := ConsumeState(state); ok {
+		t.Fatal("ConsumeState() ok = true for an already consumed state, want it refused")
+	}
+
+	pending, err := takePending(state)
+	if err != nil {
+		t.Fatalf("takePending() error = %v, want the claimed request for the exchange", err)
+	}
+	if pending.redirectURI != redirectURI {
+		t.Fatalf("pending redirect URI = %q, want %q", pending.redirectURI, redirectURI)
+	}
+	if _, err := takePending(state); err == nil {
+		t.Fatal("takePending() error = nil, want the state removed after the exchange")
+	}
+}
+
+// TestConsumeStateRejectsUnknownAndExpiredStates covers the other states the
+// callback gate refuses: one this server never issued, the empty state of a
+// callback without the parameter, and one that outlived connectStateTTL.
+func TestConsumeStateRejectsUnknownAndExpiredStates(t *testing.T) {
+	for _, state := range []string{"forged", ""} {
+		if _, ok := ConsumeState(state); ok {
+			t.Fatalf("ConsumeState(%q) ok = true, want a state that was never issued refused", state)
+		}
+	}
+
+	path := writeCredentials(t, flatCredentialsJSON)
+	issued := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	connectNow = func() time.Time { return issued }
+	defer func() { connectNow = time.Now }()
+
+	link, err := ConnectURL(httptest.NewRequest(http.MethodGet, "https://finanzas.example.com/connect", nil), path)
+	if err != nil {
+		t.Fatalf("ConnectURL() error = %v, want nil", err)
+	}
+	state := stateOf(t, link)
+
+	connectNow = func() time.Time { return issued.Add(connectStateTTL + time.Second) }
+	if _, ok := ConsumeState(state); ok {
+		t.Fatal("ConsumeState() ok = true for an expired state, want it refused")
+	}
+}
+
 // TestExchangeRejectsBadState covers the CSRF check: a callback carrying a
 // state that was never issued is refused before any code exchange.
 func TestExchangeRejectsBadState(t *testing.T) {

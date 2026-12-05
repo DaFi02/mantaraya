@@ -60,6 +60,11 @@ var errInvalidConnectSession = errors.New("gmail: invalid or expired connect ses
 type pendingConnect struct {
 	redirectURI string
 	expires     time.Time
+	// claimed is set by ConsumeState: the callback route took this request, so a
+	// second callback carrying the same state is refused before the exchange. The
+	// claim keeps the redirect URI for Exchange, which validates the state again
+	// and removes the entry.
+	claimed bool
 }
 
 var (
@@ -178,7 +183,9 @@ func firstHeaderValue(raw string) string {
 
 // Exchange validates the state of a connect callback and exchanges its
 // authorization code for a token, repeating the redirect URI of the consent
-// URL. It never returns a token for a state the server did not issue.
+// URL. It never returns a token for a state the server did not issue, and it
+// accepts a state the callback route already claimed with ConsumeState:
+// claiming one only refuses a replay of it.
 func Exchange(ctx context.Context, req *http.Request, credentialsPath string) (*oauth2.Token, error) {
 	q := req.URL.Query()
 
@@ -215,6 +222,28 @@ func Exchange(ctx context.Context, req *http.Request, credentialsPath string) (*
 		return nil, fmt.Errorf("gmail: exchange authorization code: %w", err)
 	}
 	return tok.WithExtra(map[string]any{"scope": strings.Join(cfg.Scopes, " ")}), nil
+}
+
+// ConsumeState reports whether state is a pending connect session this server
+// issued and claims it, so the callback can be used once: a forged, absent or
+// expired state, and the replay of a claimed one, all answer false. It returns
+// the redirect URI the consent URL was built with, which the code exchange must
+// repeat exactly.
+//
+// The callback route runs this before it exchanges the code, so a callback this
+// server did not start never reaches the exchange. Exchange still validates the
+// state on its own and removes the claimed request, which starts a claim.
+func ConsumeState(state string) (string, bool) {
+	connectPendingMu.Lock()
+	defer connectPendingMu.Unlock()
+
+	pending, ok := connectPending[state]
+	if !ok || pending.claimed || connectNow().After(pending.expires) {
+		return "", false
+	}
+	pending.claimed = true
+	connectPending[state] = pending
+	return pending.redirectURI, true
 }
 
 // Persist stores tok at tokenPath with 0600 permissions, replacing any previous
@@ -306,8 +335,9 @@ func rememberState(state, redirectURI string) {
 	connectPending[state] = pendingConnect{redirectURI: redirectURI, expires: now.Add(connectStateTTL)}
 }
 
-// takePending removes the pending request of state and returns it. A state is
-// single use: the same callback replayed finds nothing.
+// takePending removes the pending request of state and returns it, whether
+// ConsumeState claimed it or not. A state is single use: the same callback
+// replayed finds nothing.
 func takePending(state string) (pendingConnect, error) {
 	connectPendingMu.Lock()
 	pending, ok := connectPending[state]

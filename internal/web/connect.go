@@ -25,7 +25,8 @@ type ConnectDeps struct {
 	// TokenPath is where a successful connect stores the token that the
 	// scheduler refreshes from.
 	TokenPath string
-	// Token is IngestEnvToken's bearer, required by both routes; empty is open.
+	// Token is IngestEnvToken's bearer, required by the connect page; empty is
+	// open, like the local development setup.
 	Token string
 }
 
@@ -48,7 +49,12 @@ type connectHandler struct {
 }
 
 func (h *connectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// The callback stores the grant the scheduler then uses, so both routes need
+	if r.URL.Path == ConnectCallbackPath {
+		h.serveCallbackRoute(w, r)
+		return
+	}
+
+	// The page starts a connect session and shows the consent link, so it needs
 	// the ingest bearer token; without it the page warns that it is unprotected.
 	if h.deps.Token != "" && !bearerAuthorized(r, h.deps.Token) {
 		h.render(w, http.StatusUnauthorized, "outcome", connectOutcome{
@@ -56,12 +62,24 @@ func (h *connectHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	h.servePage(w, r)
+}
 
-	if r.URL.Path == ConnectCallbackPath {
-		h.serveCallback(w, r)
+// serveCallbackRoute gates the callback on the state of a connect session this
+// server started. Google's browser redirect carries no Authorization header, so
+// the bearer cannot gate this route; the state does: it is random, remembered
+// in-process for ten minutes, single use, and only the bearer-gated page
+// creates one. A forged, absent, expired or replayed state is refused here,
+// before the exchange, which validates the state again on its own.
+func (h *connectHandler) serveCallbackRoute(w http.ResponseWriter, r *http.Request) {
+	if _, ok := gmail.ConsumeState(r.URL.Query().Get("state")); !ok {
+		h.render(w, http.StatusUnauthorized, "outcome", connectOutcome{
+			Heading: "Invalid connect session",
+			Message: "The connect session is invalid or expired: it was never issued by this server, or it has already been used.",
+		})
 		return
 	}
-	h.servePage(w, r)
+	h.serveCallback(w, r)
 }
 
 // bearerAuthorized checks the Authorization bearer header in constant time, like

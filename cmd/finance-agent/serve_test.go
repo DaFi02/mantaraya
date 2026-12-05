@@ -263,8 +263,8 @@ func TestServeConnectRoutes(t *testing.T) {
 		t.Fatalf("GET %s: %v", web.ConnectCallbackPath, err)
 	}
 	defer callback.Body.Close()
-	if callback.StatusCode != http.StatusBadRequest {
-		t.Fatalf("callback status = %d, want %d", callback.StatusCode, http.StatusBadRequest)
+	if callback.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("callback status = %d, want %d", callback.StatusCode, http.StatusUnauthorized)
 	}
 	if _, err := os.Stat(cfg.GmailToken); !os.IsNotExist(err) {
 		t.Fatalf("token file written for a rejected callback: %v", err)
