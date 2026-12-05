@@ -144,6 +144,41 @@ func TestConnectURLDerivesRedirectURI(t *testing.T) {
 			headers: map[string]string{"X-Forwarded-Proto": "ftp"},
 			want:    "https://finanzas.example.com/connect/callback",
 		},
+		{
+			name:    "cloudflare forwarded ssl",
+			target:  "http://127.0.0.1:8080/connect",
+			headers: map[string]string{"X-Forwarded-Ssl": "on", "X-Forwarded-Host": "gastos.example.com"},
+			want:    "https://gastos.example.com/connect/callback",
+		},
+		{
+			name:    "forwarded ssl is case insensitive",
+			target:  "http://127.0.0.1:8080/connect",
+			headers: map[string]string{"X-Forwarded-Ssl": "ON", "X-Forwarded-Host": "gastos.example.com"},
+			want:    "https://gastos.example.com/connect/callback",
+		},
+		{
+			name:    "front end https header",
+			target:  "http://127.0.0.1:8080/connect",
+			headers: map[string]string{"Front-End-Https": "on", "X-Forwarded-Host": "gastos.example.com"},
+			want:    "https://gastos.example.com/connect/callback",
+		},
+		{
+			name:    "cloudflare visitor scheme",
+			target:  "http://127.0.0.1:8080/connect",
+			headers: map[string]string{"Cf-Visitor": `{"scheme":"https"}`, "X-Forwarded-Host": "gastos.example.com"},
+			want:    "https://gastos.example.com/connect/callback",
+		},
+		{
+			name:   "forwarded proto wins over the other proxy headers",
+			target: "http://127.0.0.1:8080/connect",
+			headers: map[string]string{
+				"X-Forwarded-Proto": "http",
+				"X-Forwarded-Ssl":   "on",
+				"Cf-Visitor":        `{"scheme":"https"}`,
+				"X-Forwarded-Host":  "gastos.example.com",
+			},
+			want: "http://gastos.example.com/connect/callback",
+		},
 	}
 
 	for _, tt := range tests {

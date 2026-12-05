@@ -25,9 +25,11 @@ import (
 // Google only redirects to a URI registered on the OAuth client, and the
 // deployed credentials file carries no redirect_uris at all, so the flow
 // derives the redirect URI from the host the browser used to reach the server:
-// scheme from X-Forwarded-Proto (https when absent) plus X-Forwarded-Host or the
-// request host, path /connect/callback. The connect page shows that exact URI so
-// the user can add it to the OAuth client in the Google Cloud Console.
+// scheme from the headers the HTTPS proxy adds (X-Forwarded-Proto,
+// X-Forwarded-Ssl, Front-End-Https or Cf-Visitor, https when none is present)
+// plus X-Forwarded-Host or the request host, path /connect/callback. The connect
+// page shows that exact URI so the user can add it to the OAuth client in the
+// Google Cloud Console.
 
 // ScopeEmail is the second scope of the browser flow: the account address, so
 // the dashboard can show which account is connected.
@@ -96,13 +98,7 @@ func ConnectURL(req *http.Request, credentialsPath string) (string, error) {
 // proxy, so the proxy headers describe the public URL while the request host is
 // what the browser typed.
 func ConnectRedirectURI(req *http.Request) (string, error) {
-	scheme := "https"
-	if proto := firstHeaderValue(req.Header.Get("X-Forwarded-Proto")); proto != "" {
-		switch strings.ToLower(proto) {
-		case "http", "https":
-			scheme = strings.ToLower(proto)
-		}
-	}
+	scheme := connectScheme(req.Header)
 	host := firstHeaderValue(req.Header.Get("X-Forwarded-Host"))
 	if host == "" {
 		host = strings.TrimSpace(req.Host)
@@ -114,6 +110,42 @@ func ConnectRedirectURI(req *http.Request) (string, error) {
 		return "", fmt.Errorf("gmail: connect: invalid host %q in request", host)
 	}
 	return scheme + "://" + host + ConnectCallbackPath, nil
+}
+
+// connectScheme returns the scheme the browser used to reach the server, read
+// from the headers the HTTPS proxies in front of it add. The rules apply in
+// precedence order and the first header that speaks decides, so a proxy that
+// sends more than one convention cannot be overruled by a later one.
+func connectScheme(header http.Header) string {
+	// X-Forwarded-Proto is the de-facto standard of reverse proxies (nginx,
+	// HAProxy, Traefik): the scheme the browser itself used.
+	if proto := firstHeaderValue(header.Get("X-Forwarded-Proto")); proto != "" {
+		switch strings.ToLower(proto) {
+		case "http", "https":
+			return strings.ToLower(proto)
+		}
+	}
+	// X-Forwarded-Ssl: on is Cloudflare's and other TLS terminators' marker for
+	// a request that arrived over TLS. Cloudflare does not forward
+	// X-Forwarded-Proto, so it is often the only scheme signal on the request.
+	if strings.EqualFold(firstHeaderValue(header.Get("X-Forwarded-Ssl")), "on") {
+		return "https"
+	}
+	// Front-End-Https: on is the marker of IIS/ARR and Azure Application Gateway
+	// endpoints that terminate TLS in front of the app server.
+	if strings.EqualFold(firstHeaderValue(header.Get("Front-End-Https")), "on") {
+		return "https"
+	}
+	// Cf-Visitor carries the visitor's scheme as JSON ({"scheme":"https"}) on
+	// every Cloudflare-proxied request. The value is not decoded: an https
+	// scheme appears as the substring https and never as the closing quote of
+	// "http", which separates it from any other scheme Cloudflare reports.
+	if visitor := header.Get("Cf-Visitor"); strings.Contains(visitor, "https") && !strings.Contains(visitor, `http"`) {
+		return "https"
+	}
+	// No forwarded header carries a scheme: the deployed server is reached over
+	// TLS, so the browser used https.
+	return "https"
 }
 
 // firstHeaderValue returns the first value of a comma-separated proxy header,
