@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -51,6 +52,10 @@ type IngestDeps struct {
 	// DataDir is the directory of the messages.json store written by the
 	// webhook and read by analyze.
 	DataDir string
+	// Messages stores the accepted notification when the database is the
+	// source of truth. Nil appends to the JSON store of DataDir, which keeps the
+	// file mode working unchanged.
+	Messages MessageSink
 	// Token is the bearer token read from IngestEnvToken. Empty disables the
 	// endpoint (503).
 	Token string
@@ -70,6 +75,15 @@ type IngestDeps struct {
 	MaxDrift time.Duration
 }
 
+// MessageSink is the database half of the webhook. db.Store satisfies it, so a
+// deployment with DATABASE_URL stores the notification in PostgreSQL instead of
+// messages.json. MessageExists is the cross-restart duplicate check: the
+// primary key of the table backs it up when the lookup misses.
+type MessageSink interface {
+	MessageExists(ctx context.Context, id string) bool
+	UpsertMessage(ctx context.Context, msg store.Message) error
+}
+
 // IngestHandler returns the http.Handler of POST IngestPath. Every accepted
 // notification is appended to the messages.json store, so a later run of
 // "finance-agent analyze" reads it without any extra extraction step here.
@@ -80,6 +94,7 @@ func IngestHandler(deps IngestDeps) http.Handler {
 	}
 	h := &ingestHandler{
 		dataDir:  deps.DataDir,
+		messages: deps.Messages,
 		token:    deps.Token,
 		now:      now,
 		maxDrift: deps.MaxDrift,
@@ -99,6 +114,7 @@ func IngestHandler(deps IngestDeps) http.Handler {
 // the http server serves requests concurrently.
 type ingestHandler struct {
 	dataDir  string
+	messages MessageSink
 	token    string
 	now      func() time.Time
 	maxDrift time.Duration
@@ -199,7 +215,17 @@ func (h *ingestHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		BodyText: text,
 		Date:     time.UnixMilli(postedAt).UTC(),
 	}
-	err = store.New(h.dataDir).MergeMessages([]store.Message{message})
+	duplicate := false
+	if h.messages != nil {
+		// A retry after a restart: the database already has the message, so the
+		// request is a duplicate even with an empty in-memory cache.
+		duplicate = h.messages.MessageExists(r.Context(), message.ID)
+		if !duplicate {
+			err = h.messages.UpsertMessage(r.Context(), message)
+		}
+	} else {
+		err = store.New(h.dataDir).MergeMessages([]store.Message{message})
+	}
 	if err == nil {
 		h.dedup.add(key, now)
 	}
@@ -207,6 +233,10 @@ func (h *ingestHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if err != nil {
 		writeIngestJSON(w, http.StatusInternalServerError, ingestError{Error: "store notification: " + err.Error()})
+		return
+	}
+	if duplicate {
+		writeIngestJSON(w, http.StatusOK, ingestSuccess{OK: true, Dup: true})
 		return
 	}
 
@@ -442,13 +472,15 @@ func (l *rateLimiter) evictOldestLocked() {
 	delete(l.buckets, oldestIP)
 }
 
-// NewMux combines the web view, the notification webhook and the event stream
-// on one handler and one port. The web view keeps serving every other path, so
-// the existing read-only page is unchanged.
-func NewMux(page, ingest http.Handler) http.Handler {
+// NewMux combines the web view, the notification webhook, the Gmail connect
+// routes and the event stream on one handler and one port. The web view keeps
+// serving every other path, so the existing read-only page is unchanged.
+func NewMux(page, ingest, connect http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/", page)
 	mux.Handle("POST "+IngestPath, ingest)
+	mux.Handle("GET "+ConnectPath, connect)
+	mux.Handle("GET "+ConnectCallbackPath, connect)
 	mux.Handle("GET "+EventsPath, EventsHandler())
 	return mux
 }

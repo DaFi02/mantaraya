@@ -14,6 +14,8 @@ var envKeys = []string{
 	"FINANCE_AGENT_LLM_MODEL",
 	"FINANCE_AGENT_CRON_HOURS",
 	"FINANCE_AGENT_CRON_MAX_RESULTS",
+	"FINANCE_AGENT_DATABASE_URL",
+	"DATABASE_URL",
 }
 
 func clearEnv(t *testing.T) {
@@ -52,8 +54,50 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if cfg.CronMaxResults != 200 {
 		t.Errorf("CronMaxResults = %d, want 200", cfg.CronMaxResults)
 	}
+	if cfg.DatabaseURL != "" || cfg.HasDatabase {
+		t.Errorf("database settings = (%q, %v), want empty and disabled", cfg.DatabaseURL, cfg.HasDatabase)
+	}
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("Validate() error = %v, want nil", err)
+	}
+}
+
+// TestLoadConfigDatabaseURL covers the database selection: the
+// finance-agent variable wins over the generic DATABASE_URL of a hosting
+// platform, either one enables the database mode, and an unset pair keeps the
+// file mode.
+func TestLoadConfigDatabaseURL(t *testing.T) {
+	clearEnv(t)
+
+	t.Setenv("DATABASE_URL", "postgres://fallback.example/agent?sslmode=disable")
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want nil", err)
+	}
+	if !cfg.HasDatabase || cfg.DatabaseURL != "postgres://fallback.example/agent?sslmode=disable" {
+		t.Fatalf("database settings = (%q, %v), want the DATABASE_URL fallback enabled",
+			cfg.DatabaseURL, cfg.HasDatabase)
+	}
+
+	t.Setenv("FINANCE_AGENT_DATABASE_URL", "postgres://preferred.example/agent?sslmode=disable")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want nil", err)
+	}
+	if !cfg.HasDatabase || cfg.DatabaseURL != "postgres://preferred.example/agent?sslmode=disable" {
+		t.Fatalf("database settings = (%q, %v), want FINANCE_AGENT_DATABASE_URL to win",
+			cfg.DatabaseURL, cfg.HasDatabase)
+	}
+
+	t.Setenv("FINANCE_AGENT_DATABASE_URL", "   ")
+	t.Setenv("DATABASE_URL", "")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want nil", err)
+	}
+	if cfg.HasDatabase || cfg.DatabaseURL != "" {
+		t.Fatalf("database settings = (%q, %v), want the file mode when both variables are empty",
+			cfg.DatabaseURL, cfg.HasDatabase)
 	}
 }
 

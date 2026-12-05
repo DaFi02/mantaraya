@@ -21,6 +21,11 @@ const (
 	envLLMModel         = "FINANCE_AGENT_LLM_MODEL"
 	envCronHours        = "FINANCE_AGENT_CRON_HOURS"
 	envCronMaxResults   = "FINANCE_AGENT_CRON_MAX_RESULTS"
+	// envDatabaseURL is the finance-agent specific database variable. It wins
+	// over envDatabaseURLLegacy, the generic variable a hosting platform
+	// injects.
+	envDatabaseURL       = "FINANCE_AGENT_DATABASE_URL"
+	envDatabaseURLLegacy = "DATABASE_URL"
 )
 
 // Defaults used when the matching environment variable is unset or empty.
@@ -58,6 +63,12 @@ type Config struct {
 	CronHours float64
 	// CronMaxResults caps how many new messages one scheduler tick fetches.
 	CronMaxResults int
+	// DatabaseURL is the PostgreSQL connection string (FINANCE_AGENT_DATABASE_URL,
+	// falling back to DATABASE_URL). Empty keeps the file mode.
+	DatabaseURL string
+	// HasDatabase reports whether DatabaseURL is set, so a command chooses
+	// between the PostgreSQL store and the JSON+CSV file store.
+	HasDatabase bool
 }
 
 // LoadConfig builds a Config from the environment, applies defaults and
@@ -70,7 +81,9 @@ func LoadConfig() (Config, error) {
 		LLMBaseURL:       envOr(envLLMBaseURL, ""),
 		LLMAPIKey:        envOr(envLLMAPIKey, ""),
 		LLMModel:         envOr(envLLMModel, ""),
+		DatabaseURL:      databaseURL(),
 	}
+	cfg.HasDatabase = strings.TrimSpace(cfg.DatabaseURL) != ""
 
 	monthsRaw := envOr(envMonths, strconv.Itoa(defaultMonths))
 	months, err := strconv.Atoi(monthsRaw)
@@ -126,6 +139,17 @@ func (c Config) Validate() error {
 		return fmt.Errorf("cron hours must be a finite value >= 0, got %v", c.CronHours)
 	}
 	return nil
+}
+
+// databaseURL returns the configured PostgreSQL connection string, preferring
+// the finance-agent specific variable over the generic DATABASE_URL. A blank
+// value falls through to the next variable, so an empty override never disables
+// the database of the hosting platform.
+func databaseURL() string {
+	if raw := strings.TrimSpace(os.Getenv(envDatabaseURL)); raw != "" {
+		return raw
+	}
+	return strings.TrimSpace(os.Getenv(envDatabaseURLLegacy))
 }
 
 // envOr returns the environment value for key, or def when it is unset or empty.

@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -208,6 +210,60 @@ func TestServeEventsAfterIngest(t *testing.T) {
 	}
 }
 
+// TestServeConnectRoutes covers the wiring of the dashboard connect flow: the
+// consent page builds its link from the configured credentials file, and the
+// callback refuses a forged state without storing anything.
+func TestServeConnectRoutes(t *testing.T) {
+	dataDir := t.TempDir()
+	setBaseEnv(t, dataDir)
+	credentialsPath := filepath.Join(dataDir, "credentials.json")
+	if err := os.WriteFile(credentialsPath,
+		[]byte(`{"client_id": "id", "client_secret": "shh-secret", "refresh_token": "rt"}`), 0o600); err != nil {
+		t.Fatalf("write credentials: %v", err)
+	}
+
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	srv := httptest.NewServer(serveHandler(cfg))
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/connect")
+	if err != nil {
+		t.Fatalf("GET /connect: %v", err)
+	}
+	defer resp.Body.Close()
+	page, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read /connect: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("connect status = %d, want %d (body %q)", resp.StatusCode, http.StatusOK, page)
+	}
+	// The redirect URI keeps the default https scheme and the request host.
+	for _, want := range []string{"accounts.google.com/o/oauth2/auth", "https://" + srv.Listener.Addr().String() + "/connect/callback"} {
+		if !strings.Contains(string(page), want) {
+			t.Fatalf("connect body =\n%s\nwant it to contain %q", page, want)
+		}
+	}
+	if strings.Contains(string(page), "shh-secret") {
+		t.Fatalf("connect body echoes the client secret: %s", page)
+	}
+
+	callback, err := http.Get(srv.URL + web.ConnectCallbackPath + "?state=forged")
+	if err != nil {
+		t.Fatalf("GET %s: %v", web.ConnectCallbackPath, err)
+	}
+	defer callback.Body.Close()
+	if callback.StatusCode != http.StatusBadRequest {
+		t.Fatalf("callback status = %d, want %d", callback.StatusCode, http.StatusBadRequest)
+	}
+	if _, err := os.Stat(cfg.GmailToken); !os.IsNotExist(err) {
+		t.Fatalf("token file written for a rejected callback: %v", err)
+	}
+}
+
 // TestUsageMentionsSchedulerAndEvents covers the help text: serve documents the
 // Gmail scheduler variables and the event stream.
 func TestUsageMentionsSchedulerAndEvents(t *testing.T) {
@@ -221,6 +277,7 @@ func TestUsageMentionsSchedulerAndEvents(t *testing.T) {
 	for _, want := range []string{
 		"FINANCE_AGENT_CRON_HOURS",
 		"FINANCE_AGENT_CRON_MAX_RESULTS",
+		"/connect/callback",
 		"/events",
 	} {
 		if !strings.Contains(stdout.String(), want) {

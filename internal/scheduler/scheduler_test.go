@@ -407,6 +407,55 @@ func TestTickSkipsWithoutReadableCredentials(t *testing.T) {
 	})
 }
 
+// TestTickReopensGmailServiceEachTick covers the reconnect path of a running
+// server: every tick opens the Gmail service again, so a token stored by the
+// dashboard connect flow is picked up without a restart and a failed open is
+// never cached.
+func TestTickReopensGmailServiceEachTick(t *testing.T) {
+	deps, rec := newTestDeps(t)
+	svc := newFakeService(t, func(w http.ResponseWriter, r *http.Request) {
+		if isListRequest(r) {
+			listPage(w, "m1")
+			return
+		}
+		messageResponse(w, messageID(r), "Yape <notificaciones@yape.pe>", "Pago Yape",
+			"Yapeaste S/ 80.00 a Luis Ramos")
+	})
+
+	var mu sync.Mutex
+	opens := 0
+	deps.OpenService = func(context.Context) (*gmailapi.Service, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		opens++
+		if opens == 1 {
+			return nil, errors.New("no token stored yet")
+		}
+		return svc, nil
+	}
+
+	s := New(deps)
+	if err := s.Tick(context.Background()); err != nil {
+		t.Fatalf("first Tick() error = %v, want a silent skip", err)
+	}
+	if !containsLine(rec.warnLines(), "open Gmail service") {
+		t.Fatalf("warnings = %v, want the service-open warning", rec.warnLines())
+	}
+
+	if err := s.Tick(context.Background()); err != nil {
+		t.Fatalf("second Tick() error = %v, want nil once the service opens", err)
+	}
+	mu.Lock()
+	got := opens
+	mu.Unlock()
+	if got != 2 {
+		t.Fatalf("service opens = %d, want one per tick", got)
+	}
+	if records := readCSV(t, deps.DataDir); len(records) != 2 {
+		t.Fatalf("transactions.csv has %d records, want header + 1 row: %v", len(records), records)
+	}
+}
+
 // TestRunTicksOnIntervalUntilContextIsCancelled covers Run: it wraps Tick on a
 // ticker and stops when the context ends.
 func TestRunTicksOnIntervalUntilContextIsCancelled(t *testing.T) {

@@ -155,24 +155,29 @@ func randomState() (string, error) {
 
 // Auth returns an HTTP client authorized for the Gmail API. It reuses the
 // token cached at tokenPath, refreshing it when it expired, and runs Login when
-// no token has been stored yet. A flat pre-authorized credentials file skips the
-// cached token: the HTTP client refreshes its access token from the refresh
-// token whenever the Gmail API needs one.
+// no token has been stored yet. A flat pre-authorized credentials file without a
+// cached token refreshes its access token from the refresh token of the file
+// whenever the Gmail API needs one.
 func Auth(ctx context.Context, credentialsPath, tokenPath string) (*http.Client, error) {
 	data, shape, err := loadCredentials(credentialsPath)
 	if err != nil {
 		return nil, err
 	}
-	if shape == shapeFlat {
-		return flatClient(ctx, credentialsPath, data)
-	}
 
-	cfg, err := loadOAuthConfig(credentialsPath, data)
+	// The token file is the freshest grant whichever layout the credentials use:
+	// the browser connect flow of "serve" writes it, and the next scheduler tick
+	// has to pick it up without a restart. The flat refresh token stays the
+	// fallback, so a deployment that only ships the pre-authorized file keeps
+	// working.
+	tok, err := loadToken(tokenPath)
 	if err != nil {
 		return nil, err
 	}
+	if shape == shapeFlat && (tok == nil || tok.RefreshToken == "") {
+		return flatClient(ctx, credentialsPath, data)
+	}
 
-	tok, err := loadToken(tokenPath)
+	cfg, err := authConfig(credentialsPath, data, shape)
 	if err != nil {
 		return nil, err
 	}
@@ -294,10 +299,35 @@ func flatClient(ctx context.Context, credentialsPath string, data []byte) (*http
 	return oauth2.NewClient(ctx, cfg.TokenSource(ctx, &oauth2.Token{RefreshToken: refreshToken})), nil
 }
 
+// authConfig builds the config that refreshes a cached token. The flat layout
+// carries the client id and secret as root keys, so it cannot go through
+// google.ConfigFromJSON; its config deliberately requests no scopes, so a
+// refreshed token keeps the scopes it was originally granted.
+func authConfig(credentialsPath string, data []byte, shape credentialsShape) (*oauth2.Config, error) {
+	if shape == shapeGoogle {
+		return loadOAuthConfig(credentialsPath, data)
+	}
+	clientID, clientSecret, _, err := loadFlatCredentials(credentialsPath, data)
+	if err != nil {
+		return nil, err
+	}
+	return &oauth2.Config{
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+		Endpoint:     google.Endpoint,
+	}, nil
+}
+
 // loadOAuthConfig parses Google's downloaded desktop client JSON in data, the
 // already-read content of credentialsPath.
 func loadOAuthConfig(credentialsPath string, data []byte) (*oauth2.Config, error) {
-	cfg, err := google.ConfigFromJSON(data, Scope)
+	return configFromJSON(credentialsPath, data, []string{Scope})
+}
+
+// configFromJSON parses Google's downloaded client JSON in data for the given
+// scopes.
+func configFromJSON(credentialsPath string, data []byte, scopes []string) (*oauth2.Config, error) {
+	cfg, err := google.ConfigFromJSON(data, scopes...)
 	if err != nil {
 		return nil, fmt.Errorf("gmail: parse credentials %s: %w", credentialsPath, err)
 	}
@@ -321,15 +351,19 @@ func loadToken(tokenPath string) (*oauth2.Token, error) {
 	return &tok, nil
 }
 
-// saveToken writes tok to tokenPath with 0600 permissions. The file is written
-// to a temporary file in the same directory and renamed, so a failed save never
-// leaves a truncated token behind.
+// saveToken writes tok to tokenPath with 0600 permissions, replacing any
+// previous token atomically.
 func saveToken(tokenPath string, tok *oauth2.Token) error {
 	data, err := json.MarshalIndent(tok, "", "  ")
 	if err != nil {
 		return fmt.Errorf("gmail: encode token: %w", err)
 	}
+	return writeTokenFile(tokenPath, data)
+}
 
+// writeTokenFile replaces tokenPath with data using a temporary file in the same
+// directory and a rename, so readers never observe a half-written token.
+func writeTokenFile(tokenPath string, data []byte) error {
 	dir := filepath.Dir(tokenPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("gmail: create token dir %s: %w", dir, err)

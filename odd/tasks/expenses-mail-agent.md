@@ -16,6 +16,8 @@ an ordered report (Markdown + CSV) that a future dashboard will consume.
 - S8 (2026-12-03): "tenemos que parametrizarlo y alistarlo por si se agrega un banco la IA lo detecte rapido" — deterministic amount extraction in Go (regex-first) with a data-driven format registry (formats.json) so a new bank is added by editing JSON, not code; LLM is fallback for unknown formats and semantic fields; internal transfers between own accounts (my_identifiers in filters.json) do not count as net expense; duplicates (same amount+counterparty within a time window) are flagged duplicate_of; report shows net external expense; validated against real store data: 153 amounts missed by pure-LLM, 27 internal transfers, 4 duplicate pairs.
 - S9 (2026-12-03): Android notification ingestion over HTTP — webhook POST /v1/notifications with bearer token, deterministic parse through formats.json, dedup, no pub/sub
 - S10 (2026-12-05): "busca las mejor manera de hacerlo" — Gmail stays pull-based (polling del workspace, no Google Pub/Sub push): an internal scheduler in the serve process (FINANCE_AGENT_CRON_HOURS, default off) runs incremental fetch+analyze; plus "podriamos poner un dashboard bonito" — dashboard v2 with category breakdown, monthly comparison, SVG bar charts and SSE-driven live refresh when new data lands (webhook, scheduler or manual run).
+- S11 (2026-12-05): standard OAuth consent flow from the dashboard — the server offers GET /connect which redirects to Google's consent screen and GET /connect/callback which exchanges the code and stores the token at FINANCE_AGENT_GMAIL_TOKEN path on the persistent volume; B64 bootstrap stays as silent fallback only when token.json is missing.
+- S12 (2026-12-05): proper persistence — PostgreSQL as the source of truth when DATABASE_URL is set (NaN's env), embedded versioned SQL migrations, CSV demoted to export-only with one-time import fallback; journal entry: user criticized CSV-as-DB and asked for the NaN Postgres; decision: database/sql + lib/pq, dual-mode.
 
 ## Tasks
 
@@ -29,6 +31,8 @@ an ordered report (Markdown + CSV) that a future dashboard will consume.
 - T12 S8 — route: worker — deterministic Go extraction with parametric format registry (formats.json), internal-transfer detection via my_identifiers, duplicate flagging (amount+counterparty+window), LLM fallback only, net-expense report [commit: pending]
 - T13 S9 — route: worker — done — commit: 50e9226 — Android webhook POST /v1/notifications (bearer, dedup LRU, rate limit, fail-closed) + Dockerfile distroless, verified E2E in Podman
 - T14 S9,S10 — route: worker — gmail scheduler mode inside serve (FINANCE_AGENT_CRON_HOURS, default off; incremental fetch+analyze loop writing CSV for web), dashboard v2: category breakdown, monthly comparison, SVG bars, SSE auto-refresh on ingest; README docs [commit: pending]
+- T16 S11 — route: worker — dashboard Gmail OAuth connect + callback routes [commit: pending]
+- T17 S12 — route: worker — internal/db package, migrations, transactions/messages tables, CSV import, dual-mode wiring [commit: pending]
 
 ## Log
 

@@ -23,6 +23,7 @@ import (
 	"finance-agent/internal/agent"
 	"finance-agent/internal/boot"
 	"finance-agent/internal/config"
+	"finance-agent/internal/db"
 	"finance-agent/internal/filters"
 	"finance-agent/internal/formats"
 	"finance-agent/internal/gmail"
@@ -49,7 +50,8 @@ Commands:
            (excluded/included/heuristic/no), to choose the entries of the
            optional ./filters.json
   analyze  extract the stored banking/expense emails and save
-           data/transactions.csv
+           data/transactions.csv (or the transactions table when a database is
+           configured)
            (-limit N caps how many financial emails are analyzed, 0 = all)
            Tries ./formats.json first: an email a registry entry reads becomes a
            transaction with no model call, and only the unmatched emails go to
@@ -60,14 +62,23 @@ Commands:
            (same amount+currency+counterparty inside the dedup window) is
            marked duplicate_of. Both stay out of the net totals.
   report   write the ordered Markdown report from data/transactions.csv
-  serve    serve the local HTML view of data/transactions.csv, the Android
+  serve    serve the local HTML view of the classified transactions, the Android
            notification webhook POST /v1/notifications and the event stream
            GET /events on the same port
+           With FINANCE_AGENT_DATABASE_URL or DATABASE_URL set, the page and the
+           webhook read and write PostgreSQL; otherwise they use the local files.
            (-addr sets the listen address, default $FINANCE_AGENT_WEB_ADDR or :8080)
            The webhook is disabled (503) unless $FINANCE_AGENT_INGEST_TOKEN is set.
+           GET /connect offers the Gmail consent flow from the dashboard and
+           GET /connect/callback stores the token at $FINANCE_AGENT_GMAIL_TOKEN,
+           so a deployed instance connects without a terminal. Google only
+           redirects to a registered URI, so add the redirect URI the page
+           shows (<scheme>://<host>/connect/callback) to the OAuth client in
+           the Google Cloud Console first.
            With $FINANCE_AGENT_CRON_HOURS > 0 it also runs the Gmail scheduler:
-           every N hours one tick fetches new emails, analyzes them and
-           rewrites transactions.csv, then tells the open page to reload.
+           every N hours one tick fetches new emails, analyzes them and saves
+           the transactions to the database (or transactions.csv in file mode),
+           then tells the open page to reload.
            The scheduler is off by default; without Gmail credentials on the
            data volume it logs a warning and skips the tick.
 
@@ -91,6 +102,14 @@ Environment:
   FINANCE_AGENT_CRON_HOURS         hours between scheduler ticks of serve, fractions
                                    allowed (0 or unset = scheduler off; 6 = 4x a day)
   FINANCE_AGENT_CRON_MAX_RESULTS   new messages one scheduler tick fetches (default 200)
+  FINANCE_AGENT_DATABASE_URL       PostgreSQL connection string. DATABASE_URL is the
+                                   fallback when it is unset. Set either one to make
+                                   PostgreSQL the source of truth: messages and
+                                   transactions live in the embedded-migration tables and
+                                   transactions.csv is no longer written. Unset keeps the
+                                   legacy messages.json + transactions.csv file mode.
+                                   On the first boot of an empty database the existing
+                                   data/transactions.csv is imported once.
   .env in the current directory is loaded if present; exported env vars win.
 
 Run "finance-agent <command> -h" for command flags.
@@ -187,22 +206,126 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 
+	// The configured database replaces the JSON+CSV files as the source of
+	// truth. A database that cannot be opened or migrated only warns: the
+	// command keeps running on the files instead of failing.
+	dbStore := openDatabase(cfg, stderr)
+	if dbStore != nil {
+		defer dbStore.Close()
+		importLegacyCSV(dbStore, cfg.DataDir, stdout, stderr)
+	}
+
 	switch name {
 	case "auth":
 		return runAuth(cfg, stdout)
 	case "fetch":
-		return runFetch(cfg, maxResults, stdout, stderr)
+		return runFetch(cfg, dbStore, maxResults, stdout, stderr)
 	case "analyze":
-		return runAnalyze(cfg, limit, stdout)
+		return runAnalyze(cfg, dbStore, limit, stdout)
 	case "senders":
 		return runSenders(cfg, stdout)
 	case "report":
 		return runReport(cfg, stdout)
 	case "serve":
-		return runServe(cfg, addr, stdout, stderr)
+		return runServe(cfg, dbStore, addr, stdout, stderr)
 	}
 
 	return fmt.Errorf("%s: not implemented yet", name)
+}
+
+// openDatabase opens and migrates the configured PostgreSQL database. A failure
+// is reported as a warning and returns nil, so the command continues on the
+// JSON+CSV file store and a database outage never keeps the agent from
+// starting.
+func openDatabase(cfg config.Config, stderr io.Writer) *db.Store {
+	if !cfg.HasDatabase {
+		return nil
+	}
+	sqlDB, err := db.Open(cfg.DatabaseURL)
+	if err != nil {
+		fmt.Fprintf(stderr, "WARN db: %v; continuing in file mode\n", err)
+		return nil
+	}
+	if err := db.Migrate(context.Background(), sqlDB); err != nil {
+		fmt.Fprintf(stderr, "WARN db: %v; continuing in file mode\n", err)
+		sqlDB.Close()
+		return nil
+	}
+	return db.NewStore(sqlDB)
+}
+
+// importLegacyCSV imports data/transactions.csv into the database the first
+// time it boots empty: after that the database is the source of truth and the
+// CSV is only an export. A failing import warns and leaves the command on the
+// database as configured.
+func importLegacyCSV(st *db.Store, dataDir string, stdout, stderr io.Writer) {
+	ctx := context.Background()
+	if st.HasAnyTransaction(ctx) {
+		return
+	}
+	path := filepath.Join(dataDir, "transactions.csv")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return
+	} else if err != nil {
+		fmt.Fprintf(stderr, "WARN db: import %s: %v\n", path, err)
+		return
+	}
+	imported, err := db.ImportCSV(ctx, st, path)
+	if err != nil {
+		fmt.Fprintf(stderr, "WARN db: %v\n", err)
+		return
+	}
+	if imported > 0 {
+		fmt.Fprintf(stdout, "imported %d transactions from %s\n", imported, path)
+	}
+}
+
+// knownMessageIDs returns the IDs the fetch already has, so a repeated or
+// interrupted fetch only asks Gmail for the missing messages.
+func knownMessageIDs(ctx context.Context, st *db.Store, dataDir string) (map[string]bool, error) {
+	if st == nil {
+		return store.New(dataDir).IDs()
+	}
+	messages, err := st.ListMessages(ctx, time.Time{}, 0)
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[string]bool, len(messages))
+	for _, msg := range messages {
+		ids[msg.ID] = true
+	}
+	return ids, nil
+}
+
+// saveMessages merges incoming into the configured store: the database upserts
+// every message by ID, the file store keeps its read-modify-write merge.
+func saveMessages(ctx context.Context, st *db.Store, dataDir string, incoming []store.Message) error {
+	if st == nil {
+		return store.New(dataDir).MergeMessages(incoming)
+	}
+	for _, msg := range incoming {
+		if err := st.UpsertMessage(ctx, msg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// loadMessages returns the messages to analyze: the database rows of the
+// lookback window when a database is configured and non-empty, the JSON store
+// otherwise. The fallback covers both the disabled database and a first boot
+// whose messages were fetched in the file mode.
+func loadMessages(ctx context.Context, st *db.Store, dataDir string, since time.Time) ([]store.Message, error) {
+	if st != nil {
+		messages, err := st.ListMessages(ctx, since, 0)
+		if err != nil {
+			return nil, err
+		}
+		if len(messages) > 0 {
+			return messages, nil
+		}
+	}
+	return store.New(dataDir).LoadMessages()
 }
 
 // runAuth runs the OAuth2 consent flow and stores the token for later commands.
@@ -225,7 +348,7 @@ var fetchSleep = time.Sleep
 // runFetch fetches the messages of the configured lookback window that the
 // store does not have yet and merges them into it, so a repeated or interrupted
 // fetch only asks Gmail for the missing messages.
-func runFetch(cfg config.Config, maxResults int64, stdout, stderr io.Writer) error {
+func runFetch(cfg config.Config, dbStore *db.Store, maxResults int64, stdout, stderr io.Writer) error {
 	ctx := context.Background()
 	flt, err := filters.Load(filters.DefaultPath)
 	if err != nil {
@@ -236,8 +359,7 @@ func runFetch(cfg config.Config, maxResults int64, stdout, stderr io.Writer) err
 		return fmt.Errorf("fetch: %w", err)
 	}
 
-	st := store.New(cfg.DataDir)
-	known, err := st.IDs()
+	known, err := knownMessageIDs(ctx, dbStore, cfg.DataDir)
 	if err != nil {
 		return fmt.Errorf("fetch: %w", err)
 	}
@@ -268,7 +390,7 @@ func runFetch(cfg config.Config, maxResults int64, stdout, stderr io.Writer) err
 		}
 		kept = append(kept, msg)
 	}
-	if err := st.MergeMessages(kept); err != nil {
+	if err := saveMessages(ctx, dbStore, cfg.DataDir, kept); err != nil {
 		return fmt.Errorf("fetch: %w", err)
 	}
 
@@ -283,7 +405,7 @@ func runFetch(cfg config.Config, maxResults int64, stdout, stderr io.Writer) err
 
 // runAnalyze filters the stored messages down to the financial ones, asks the
 // LLM to classify each of them and saves the transactions as CSV.
-func runAnalyze(cfg config.Config, limit int, stdout io.Writer) error {
+func runAnalyze(cfg config.Config, dbStore *db.Store, limit int, stdout io.Writer) error {
 	if strings.TrimSpace(cfg.LLMBaseURL) == "" {
 		return errors.New("analyze: FINANCE_AGENT_LLM_BASE_URL is required (OpenAI-compatible API root, e.g. https://host/v1)")
 	}
@@ -295,7 +417,8 @@ func runAnalyze(cfg config.Config, limit int, stdout io.Writer) error {
 		return fmt.Errorf("analyze: %w", err)
 	}
 
-	messages, err := store.New(cfg.DataDir).LoadMessages()
+	ctx := context.Background()
+	messages, err := loadMessages(ctx, dbStore, cfg.DataDir, time.Now().AddDate(0, -cfg.Months, 0))
 	if err != nil {
 		return fmt.Errorf("analyze: %w", err)
 	}
@@ -331,18 +454,28 @@ func runAnalyze(cfg config.Config, limit int, stdout io.Writer) error {
 		financial = financial[:limit]
 	}
 
-	txs, err := agent.Analyze(context.Background(), client, financial, registry)
+	txs, err := agent.Analyze(ctx, client, financial, registry)
 	if err != nil {
 		return fmt.Errorf("analyze: %w", err)
 	}
 	agent.MarkInternalTransfers(txs, financial, flt.MyIdentifiers, registry.OwnAccountMarkers)
 	agent.FlagDuplicates(txs, window)
 
-	path := filepath.Join(cfg.DataDir, "transactions.csv")
-	if err := saveTransactions(path, txs); err != nil {
-		return fmt.Errorf("analyze: %w", err)
+	// With a database configured the transactions are the source of truth and
+	// transactions.csv is not written: it becomes an export path only.
+	target := "the database"
+	if dbStore != nil {
+		if err := dbStore.UpsertTransactions(ctx, txs); err != nil {
+			return fmt.Errorf("analyze: %w", err)
+		}
+	} else {
+		path := filepath.Join(cfg.DataDir, "transactions.csv")
+		if err := saveTransactions(path, txs); err != nil {
+			return fmt.Errorf("analyze: %w", err)
+		}
+		target = path
 	}
-	printSummary(stdout, len(messages), len(financial), filtered, txs, path)
+	printSummary(stdout, len(messages), len(financial), filtered, txs, target)
 	return nil
 }
 
@@ -497,17 +630,17 @@ func defaultWebAddr() string {
 // notification webhook and the event stream until the server stops or the port
 // cannot be bound. When the scheduler is enabled it also starts the periodic
 // Gmail fetch+analyze loop in the background.
-func runServe(cfg config.Config, addr string, stdout, stderr io.Writer) error {
+func runServe(cfg config.Config, dbStore *db.Store, addr string, stdout, stderr io.Writer) error {
 	if cfg.CronHours > 0 {
 		window, err := dedupWindow()
 		if err != nil {
 			return fmt.Errorf("serve: %w", err)
 		}
-		startScheduler(cfg, window, stdout, stderr)
+		startScheduler(cfg, dbStore, window, stdout, stderr)
 	}
 
 	fmt.Fprintf(stdout, "serving http://localhost%s (Ctrl-C to stop)\n", addr)
-	if err := http.ListenAndServe(addr, serveHandler(cfg)); err != nil {
+	if err := http.ListenAndServe(addr, serveHandlerWithDB(cfg, dbStore)); err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
 	return nil
@@ -515,7 +648,7 @@ func runServe(cfg config.Config, addr string, stdout, stderr io.Writer) error {
 
 // startScheduler launches the Gmail scheduler of serve. Errors inside a tick are
 // logged by the scheduler and never stop the server.
-func startScheduler(cfg config.Config, window time.Duration, stdout, stderr io.Writer) {
+func startScheduler(cfg config.Config, dbStore *db.Store, window time.Duration, stdout, stderr io.Writer) {
 	interval := time.Duration(cfg.CronHours * float64(time.Hour))
 	deps := scheduler.Deps{
 		DataDir:          cfg.DataDir,
@@ -525,6 +658,7 @@ func startScheduler(cfg config.Config, window time.Duration, stdout, stderr io.W
 		Interval:         interval,
 		MaxResults:       cfg.CronMaxResults,
 		DedupWindow:      window,
+		DB:               dbStore,
 		LLMBaseURL:       cfg.LLMBaseURL,
 		LLMAPIKey:        cfg.LLMAPIKey,
 		LLMModel:         cfg.LLMModel,
@@ -547,14 +681,35 @@ func startScheduler(cfg config.Config, window time.Duration, stdout, stderr io.W
 }
 
 // serveHandler builds the single-process, single-port server of serve: the web
-// view and the notification webhook share the data dir, so an ingested
-// notification is picked up by the next analyze run.
+// view, the notification webhook and the Gmail connect routes share the data
+// dir, so an ingested notification is picked up by the next analyze run and a
+// token stored by the connect flow is picked up by the next scheduler tick.
 func serveHandler(cfg config.Config) http.Handler {
+	return serveHandlerWithDB(cfg, nil)
+}
+
+// serveHandlerWithDB builds the same single-port server with the database as
+// source of truth: the page lists the transactions table and the webhook
+// upserts the incoming notification there, while the connect routes and the
+// event stream stay unchanged.
+func serveHandlerWithDB(cfg config.Config, dbStore *db.Store) http.Handler {
+	pageDeps := web.Deps{DataDir: cfg.DataDir}
+	ingestDeps := web.IngestDeps{
+		DataDir: cfg.DataDir,
+		Token:   os.Getenv(web.IngestEnvToken),
+	}
+	if dbStore != nil {
+		pageDeps.Transactions = func(ctx context.Context) ([]agent.Transaction, error) {
+			return dbStore.ListTransactions(ctx, db.Filter{})
+		}
+		ingestDeps.Messages = dbStore
+	}
 	return web.NewMux(
-		web.Handler(web.Deps{DataDir: cfg.DataDir}),
-		web.IngestHandler(web.IngestDeps{
-			DataDir: cfg.DataDir,
-			Token:   os.Getenv(web.IngestEnvToken),
+		web.Handler(pageDeps),
+		web.IngestHandler(ingestDeps),
+		web.ConnectHandler(web.ConnectDeps{
+			CredentialsPath: cfg.GmailCredentials,
+			TokenPath:       cfg.GmailToken,
 		}),
 	)
 }

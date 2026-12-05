@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -167,9 +168,14 @@ func TestNewMuxRoutesEvents(t *testing.T) {
 	clearSignals(t)
 	SetVersion(3)
 
+	dir := t.TempDir()
 	mux := NewMux(
-		Handler(Deps{DataDir: t.TempDir()}),
-		IngestHandler(IngestDeps{DataDir: t.TempDir(), Token: "token"}),
+		Handler(Deps{DataDir: dir}),
+		IngestHandler(IngestDeps{DataDir: dir, Token: "token"}),
+		ConnectHandler(ConnectDeps{
+			CredentialsPath: filepath.Join(dir, "credentials.json"),
+			TokenPath:       filepath.Join(dir, "token.json"),
+		}),
 	)
 	srv := httptest.NewServer(mux)
 	defer srv.Close()

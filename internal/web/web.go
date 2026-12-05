@@ -3,6 +3,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"html/template"
 	"io/fs"
@@ -27,6 +28,10 @@ type Deps struct {
 	// Now is the clock of the relative dashboard sections (the 30-day window
 	// and the month comparison). Nil uses time.Now.
 	Now func() time.Time
+	// Transactions loads the classified transactions when the database is the
+	// source of truth. Nil reads transactions.csv from DataDir, which keeps the
+	// file mode working unchanged.
+	Transactions func(ctx context.Context) ([]agent.Transaction, error)
 }
 
 // Handler returns the http.Handler that serves the single transactions page.
@@ -38,20 +43,22 @@ func Handler(deps Deps) http.Handler {
 		now = time.Now
 	}
 	return &handler{
-		dataDir: deps.DataDir,
-		now:     now,
-		page:    template.Must(template.New("page").Parse(pageTemplate)),
+		dataDir:      deps.DataDir,
+		now:          now,
+		transactions: deps.Transactions,
+		page:         template.Must(template.New("page").Parse(pageTemplate)),
 	}
 }
 
 type handler struct {
-	dataDir string
-	now     func() time.Time
-	page    *template.Template
+	dataDir      string
+	now          func() time.Time
+	transactions func(ctx context.Context) ([]agent.Transaction, error)
+	page         *template.Template
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	txs, err := readTransactions(h.dataDir)
+	txs, err := h.loadTransactions(r.Context())
 	if err != nil {
 		http.Error(w, "failed to read transactions: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -64,6 +71,15 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(buf.Bytes())
+}
+
+// loadTransactions returns the transactions of the page: the configured loader
+// (the PostgreSQL store) when one is set, the CSV of the data dir otherwise.
+func (h *handler) loadTransactions(ctx context.Context) ([]agent.Transaction, error) {
+	if h.transactions != nil {
+		return h.transactions(ctx)
+	}
+	return readTransactions(h.dataDir)
 }
 
 // readTransactions loads the transactions CSV directly from the data dir. A

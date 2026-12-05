@@ -22,6 +22,7 @@ import (
 	gmailapi "google.golang.org/api/gmail/v1"
 
 	"finance-agent/internal/agent"
+	"finance-agent/internal/db"
 	"finance-agent/internal/filters"
 	"finance-agent/internal/formats"
 	"finance-agent/internal/gmail"
@@ -65,6 +66,10 @@ type Deps struct {
 	// DedupWindow is how far apart two identical movements can be and still
 	// count as duplicates.
 	DedupWindow time.Duration
+	// DB is the PostgreSQL store of a database-mode deployment. Nil reads and
+	// writes the JSON+CSV files inside DataDir, which keeps the file mode
+	// unchanged.
+	DB *db.Store
 	// FiltersPath is the optional filters.json path, ./filters.json when empty.
 	FiltersPath string
 	// FormatsPath is the required formats.json path, ./formats.json when empty.
@@ -196,9 +201,20 @@ func (s *Scheduler) tick(ctx context.Context) error {
 	}
 
 	st := store.New(deps.DataDir)
-	known, err := st.IDs()
-	if err != nil {
-		return fmt.Errorf("read the store: %w", err)
+	known := map[string]bool{}
+	if deps.DB != nil {
+		existing, err := deps.DB.ListMessages(ctx, time.Time{}, 0)
+		if err != nil {
+			return fmt.Errorf("read the database messages: %w", err)
+		}
+		for _, msg := range existing {
+			known[msg.ID] = true
+		}
+	} else {
+		known, err = st.IDs()
+		if err != nil {
+			return fmt.Errorf("read the store: %w", err)
+		}
 	}
 
 	if reason := credentialsProblem(deps.GmailCredentials, deps.GmailToken); reason != "" {
@@ -224,11 +240,17 @@ func (s *Scheduler) tick(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("fetch messages: %w", err)
 	}
-	if err := st.MergeMessages(fetched); err != nil {
+	if deps.DB != nil {
+		for _, msg := range fetched {
+			if err := deps.DB.UpsertMessage(ctx, msg); err != nil {
+				return fmt.Errorf("store messages in the database: %w", err)
+			}
+		}
+	} else if err := st.MergeMessages(fetched); err != nil {
 		return fmt.Errorf("merge messages into the store: %w", err)
 	}
 
-	messages, err := st.LoadMessages()
+	messages, err := loadMessages(ctx, deps.DB, st, since)
 	if err != nil {
 		return fmt.Errorf("load messages: %w", err)
 	}
@@ -246,15 +268,42 @@ func (s *Scheduler) tick(ctx context.Context) error {
 	agent.MarkInternalTransfers(txs, financial, flt.MyIdentifiers, registry.OwnAccountMarkers)
 	agent.FlagDuplicates(txs, deps.DedupWindow)
 
-	path := filepath.Join(deps.DataDir, TransactionsFile)
-	if err := writeTransactions(path, txs); err != nil {
-		return err
+	// With a database configured the transactions table is the source of truth
+	// and transactions.csv is not written: it becomes an export path only.
+	target := "the database"
+	if deps.DB != nil {
+		if err := deps.DB.UpsertTransactions(ctx, txs); err != nil {
+			return fmt.Errorf("save transactions to the database: %w", err)
+		}
+	} else {
+		path := filepath.Join(deps.DataDir, TransactionsFile)
+		if err := writeTransactions(path, txs); err != nil {
+			return err
+		}
+		target = path
 	}
 
 	deps.Logf("saved %d transactions to %s (%d new messages fetched, %d skipped, %d errors)",
-		len(txs), path, len(fetched), stats.Skipped, stats.Errors)
+		len(txs), target, len(fetched), stats.Skipped, stats.Errors)
 	s.publishVersion()
 	return nil
+}
+
+// loadMessages returns the messages to analyze: the rows of the database that
+// are inside the lookback window when one is configured and non-empty, the JSON
+// store otherwise. The fallback covers the disabled database and a first tick
+// whose messages were fetched in the file mode.
+func loadMessages(ctx context.Context, dbStore *db.Store, st *store.Store, since time.Time) ([]store.Message, error) {
+	if dbStore != nil {
+		messages, err := dbStore.ListMessages(ctx, since, 0)
+		if err != nil {
+			return nil, err
+		}
+		if len(messages) > 0 {
+			return messages, nil
+		}
+	}
+	return st.LoadMessages()
 }
 
 // publishVersion bumps the data version and hands it to the web view.

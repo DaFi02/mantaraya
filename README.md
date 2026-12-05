@@ -67,6 +67,10 @@ refresh request carries no scope list, so the token keeps the scopes it was
 originally granted, which may be broader than `gmail.readonly` - keep the file
 private.
 
+A deployed `serve` can replace that refresh token with a browser grant without
+touching the file: see
+[Connecting Gmail (standard OAuth)](#connecting-gmail-standard-oauth).
+
 ### 2. Environment variables
 
 All settings come from the environment; there is no config file. Copy
@@ -78,7 +82,7 @@ if present and exported variables win.
 | `FINANCE_AGENT_DATA_DIR` | `./data` | Directory for the local store, `transactions.csv` and `report.md`. |
 | `FINANCE_AGENT_GMAIL_CREDENTIALS` | `./credentials.json` | OAuth2 credentials: Google's downloaded desktop client JSON, or a flat `{client_id, client_secret, refresh_token}` JSON, which skips the browser login. |
 | `FINANCE_AGENT_GMAIL_CREDENTIALS_B64` | (none) | Base64 of the credentials JSON. On the first run, when the credentials path is missing, finance-agent decodes it and writes that file with mode 0600. |
-| `FINANCE_AGENT_GMAIL_TOKEN` | `./token.json` | Cached OAuth2 token of the browser flow; written by `auth` with mode 0600 and refreshed automatically. Not used by the flat credentials layout. |
+| `FINANCE_AGENT_GMAIL_TOKEN` | `./token.json` | Cached OAuth2 token of the browser flow; written by `auth` or by the dashboard connect flow with mode 0600 and refreshed automatically. A stored token wins over a flat credentials file, which stays the fallback when no token is stored. |
 | `FINANCE_AGENT_MONTHS` | `2` | Lookback window, in months, for `fetch` (must be >= 1). |
 | `FINANCE_AGENT_LLM_BASE_URL` | (none) | OpenAI-compatible API root, e.g. `https://api.example.com/v1`. Required by `analyze`. |
 | `FINANCE_AGENT_LLM_API_KEY` | (none) | Bearer token sent as `Authorization: Bearer ...`. Optional, so keyless local servers work. |
@@ -88,6 +92,8 @@ if present and exported variables win.
 | `FINANCE_AGENT_INGEST_TOKEN` | (none) | Bearer token of the `POST /v1/notifications` webhook served by `serve`. Unset means the webhook answers `503` and is disabled; the web view keeps working. |
 | `FINANCE_AGENT_CRON_HOURS` | (none = off) | Hours between the Gmail scheduler ticks of `serve`, fractions allowed (`0.5` = every 30 minutes). `6` fetches and analyzes four times a day. `0` or unset leaves the scheduler off; see [Scheduler mode](#scheduler-mode-pull-based-gmail). |
 | `FINANCE_AGENT_CRON_MAX_RESULTS` | `200` | New messages one scheduler tick fetches at most, so a first tick on a large mailbox stays bounded. |
+| `FINANCE_AGENT_DATABASE_URL` | (none) | PostgreSQL connection string. When set, PostgreSQL is the source of truth and the local files become a fallback/export. |
+| `DATABASE_URL` | (none) | Fallback of `FINANCE_AGENT_DATABASE_URL` when that variable is unset (a hosting platform usually injects this name). |
 
 `auth`, `fetch`, `report` and `serve` never read the LLM settings, so they keep
 working while the API details are unset. `analyze` fails fast and names the
@@ -105,6 +111,50 @@ private.
 The default file names are ignored by git (`.gitignore` covers
 `data/`, `credentials.json` and `token.json`), but keep the token and the
 client secret private anyway.
+
+## Persistence
+
+By default the agent keeps everything in local files: `data/messages.json` for
+the fetched emails and `data/transactions.csv` for the classified movements.
+
+Set `FINANCE_AGENT_DATABASE_URL` (preferred) or the generic `DATABASE_URL` to a
+PostgreSQL connection string and PostgreSQL becomes the source of truth instead:
+
+- On boot, every database-mode command opens the database and applies the
+  migrations embedded in the binary, in order, each inside a transaction and
+  tracked by `schema_migrations(version, applied_at)`. Re-running is a no-op.
+- Migration 1 creates `messages` (one row per fetched email, primary key `id`)
+  and `transactions` (one row per movement, primary key `id`, with the
+  direction, amount, counterparty, category, source, internal-transfer,
+  duplicate and format columns of the analyses) plus the `email_date`,
+  `counterparty` and `amount_cents` indexes. Everything is mapped explicitly;
+  there are no JSON columns.
+- `fetch`, the scheduler and the `/v1/notifications` webhook upsert messages by
+  ID, so a retry or a repeated notification is idempotent. The webhook also
+  checks the stored ID before writing, which keeps the duplicate answer correct
+  across a restart.
+- `analyze` and the scheduler read the messages of the lookback window from the
+  database and upsert the transactions there; the page of `serve` lists the
+  transactions table. Both fall back to `messages.json` when the database is
+  disabled or still empty.
+- The first time a database boots with no transaction, an existing
+  `data/transactions.csv` is imported once and never again. After that the CSV
+  is only an export: database mode does not rewrite it. `report` still reads
+  `data/transactions.csv`, so a fully database-backed deployment needs to export
+  the table to that file before running it (a dedicated export flag is not
+  implemented yet).
+- A database that cannot be opened or migrated logs a `WARN` and the command
+  continues in file mode, so an outage never keeps the agent from starting.
+
+Without either variable nothing changes: the JSON store and the CSV keep working
+exactly as before. The only external dependency of the binary is
+`github.com/lib/pq`, the PostgreSQL driver; everything else is the Go standard
+library.
+
+The PostgreSQL integration tests start (or reuse) a `podman` container named
+`mantaraya-test-pg` publishing `127.0.0.1:55432` with password `pg`, and create
+one database per test package. When `podman` or the port is unavailable they
+skip with the reason instead of failing.
 
 ## Usage
 
@@ -380,9 +430,10 @@ expense totals, report them on their own lines/cards, and mark their rows
 
 ## Running the web view
 
-`serve` starts a local, read-only HTML page built from `data/transactions.csv`
-and, on the same port, the Android notification webhook described in the next
-section. The page shows
+`serve` starts a local, read-only HTML page built from the `transactions`
+table when a database is configured (and from `data/transactions.csv`
+otherwise) and, on the same port, the Android notification webhook described in
+the next section. The page shows
 summary cards with the transaction count, the income and expense counts and
 totals per currency, three dashboard sections (below), and a table of every
 transaction sorted by date, newest first. Internal transfers and duplicates are
@@ -404,6 +455,10 @@ FINANCE_AGENT_WEB_ADDR=:9000 finance-agent serve
 ```
 
 Press Ctrl-C to stop it.
+
+On the same port, `GET /connect` offers the Gmail browser consent flow and
+`GET /connect/callback` stores the token it returns; see
+[Connecting Gmail (standard OAuth)](#connecting-gmail-standard-oauth).
 
 ### Dashboard v2
 
@@ -443,13 +498,64 @@ the write that produced it. Two writers of the serve process bump the version:
 
 - an accepted `POST /v1/notifications` (a duplicate answers `dup:true` and bumps
   nothing), and
-- a finished scheduler tick that rewrote `transactions.csv`.
+- a finished scheduler tick that saved the transactions (to the database, or to
+  `transactions.csv` in file mode).
 
 `POST /v1/notifications` stays the realtime ingestion path: it is what makes a
 phone notification show up seconds later, while the scheduler only pulls mail
 every few hours. A `finance-agent analyze` run in another process cannot reach
 the running server, so its CSV is picked up on the next page load (or on any
 later ingest or tick event).
+
+## Connecting Gmail (standard OAuth)
+
+A deployed `serve` has no terminal, so it cannot run the loopback flow of
+`finance-agent auth`. The dashboard offers the standard browser consent flow
+instead:
+
+1. Open `https://<your-host>/connect`. The page prints the exact redirect URI it
+   will use, for example `https://gastos.example.com/connect/callback`. It is
+   derived from the host the browser reached the server on - `X-Forwarded-Proto`
+   and `X-Forwarded-Host` when the HTTPS proxy sets them, the request host
+   otherwise - so the deployment behind the proxy decides the scheme and host.
+2. Add that exact URI to the OAuth client in the Google Cloud Console: **APIs &
+   Services -> Credentials -> your OAuth client -> Authorized redirect URIs ->
+   Add URI**. A **Desktop app** client accepts a redirect URI it did not ship
+   with, and a **Web application** client works as well; what matters is that the
+   URI matches the printed one exactly.
+3. Press **Authorize Gmail** and approve the consent screen. The app asks for
+   `https://www.googleapis.com/auth/gmail.readonly` (read mail) and
+   `https://www.googleapis.com/auth/userinfo.email` (which account it is). It
+   never modifies, sends or deletes mail.
+4. Google redirects back to `/connect/callback`. The server validates the
+   anti-CSRF `state` it issued (single use, ten-minute lifetime), exchanges the
+   code with the same redirect URI and stores the token at
+   `FINANCE_AGENT_GMAIL_TOKEN` (`/data/token.json` on the persistent volume) with
+   mode 0600, atomically. The page confirms the connection and links back to the
+   dashboard.
+
+`access_type=offline` plus `prompt=consent` make Google return a refresh token
+every time, so later refreshes never ask again. Once a token is stored, `/connect`
+reports **Gmail already connected** and offers **Reconnect Gmail**
+(`/connect?reconnect=1`), which starts a fresh authorization - for example after
+revoking access in your Google account.
+
+The running scheduler picks the token up on its next tick: every tick opens the
+Gmail client again from the configured paths, so no restart is needed, and a
+stored token wins over the refresh token of a flat credentials file. That means
+the pre-authorized layout can be replaced by a browser grant without editing
+`credentials.json`; delete `token.json` to fall back to the flat refresh token.
+
+When Google rejects the redirect URI, the callback page names the problem with
+the exact URI to register. When the URI is not registered at all, Google answers
+`Error 400: redirect_uri_mismatch` itself and never reaches the app, which is why
+the `/connect` page prints the URI before you authorize.
+
+`FINANCE_AGENT_GMAIL_CREDENTIALS_B64` is unchanged: when the credentials path
+is missing it materializes the file on the first run, and that file supplies the
+`client_id`/`client_secret` the connect flow needs - the token it stores
+(`token.json`) is a separate file. The browser flow never rewrites the
+credentials file and never echoes the client secret.
 
 ## Scheduler mode (pull-based Gmail)
 
@@ -485,8 +591,9 @@ One tick does exactly what the CLI steps do:
    and duplicates flagged. Without `FINANCE_AGENT_LLM_BASE_URL` or
    `FINANCE_AGENT_LLM_MODEL` the tick logs a warning and runs deterministic-only:
    the registry emails are still extracted, the rest stay `unknown`.
-5. Rewrites `data/transactions.csv` and bumps the data version, so an open page
-   reloads (see [Live refresh](#live-refresh-sse)).
+5. Saves the transactions to the database (or rewrites `data/transactions.csv` in
+   file mode) and bumps the data version, so an open page reloads (see
+   [Live refresh](#live-refresh-sse)).
 
 A running tick never overlaps itself: the next ticker firing is logged and
 skipped while the previous one is still fetching. Any error inside a tick is
@@ -497,8 +604,10 @@ In a container, put the Gmail files on the same volume as the data and point the
 paths there, for example `FINANCE_AGENT_GMAIL_CREDENTIALS=/data/credentials.json`
 and `FINANCE_AGENT_GMAIL_TOKEN=/data/token.json` on a `/data` volume. The flat
 `{client_id, client_secret, refresh_token}` layout needs no token file, which is
-the usual choice for an unattended deployment; the browser layout needs the
-token written by `auth` to be on that volume too.
+the usual choice for an unattended deployment; a token stored by the dashboard
+connect flow ([Connecting Gmail](#connecting-gmail-standard-oauth)) is picked up
+on the next tick and wins over the flat refresh token, and the Google desktop
+layout needs the token written by `auth` to be on that volume too.
 
 ## Android notifications (webhook)
 
@@ -640,3 +749,8 @@ gofmt -l .
 The CLI tests run end to end without network access: `analyze` is exercised
 against a fake OpenAI-compatible `httptest` server, and error paths such as a
 missing credentials file are checked in dry-run form.
+
+The PostgreSQL tests need `podman` and a free port `55432`: `internal/db`,
+`cmd/finance-agent` and `internal/scheduler` reuse one `mantaraya-test-pg`
+container (image `postgres:16-alpine`, password `pg`) and create their own
+database in it. Without podman they skip and say why.

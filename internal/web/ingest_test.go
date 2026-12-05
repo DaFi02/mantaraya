@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -507,6 +508,10 @@ func TestNewMuxServesPageAndIngest(t *testing.T) {
 	mux := NewMux(
 		Handler(Deps{DataDir: dir}),
 		IngestHandler(IngestDeps{DataDir: dir, Token: "secret", Now: clock.Now}),
+		ConnectHandler(ConnectDeps{
+			CredentialsPath: filepath.Join(dir, "credentials.json"),
+			TokenPath:       filepath.Join(dir, "token.json"),
+		}),
 	)
 
 	page := httptest.NewRecorder()
