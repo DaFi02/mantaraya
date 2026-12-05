@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // envKeys lists every environment variable LoadConfig reads, so each test
 // starts from a known state regardless of the developer's shell.
@@ -17,6 +20,7 @@ var envKeys = []string{
 	"FINANCE_AGENT_DASH_TOKEN",
 	"FINANCE_AGENT_DATABASE_URL",
 	"FINANCE_AGENT_DB_PATH",
+	"FINANCE_AGENT_TZ",
 	"DATABASE_URL",
 }
 
@@ -355,4 +359,56 @@ func TestLoadConfigDashToken(t *testing.T) {
 	if cfg.DashToken != "s3cret" {
 		t.Fatalf("DashToken = %q, want %q", cfg.DashToken, "s3cret")
 	}
+}
+
+// TestLoadConfigTimezone covers FINANCE_AGENT_TZ: the display location defaults
+// to America/Lima, an override selects another zone and an unknown zone is a
+// load error that names the variable.
+func TestLoadConfigTimezone(t *testing.T) {
+	t.Run("default is America/Lima", func(t *testing.T) {
+		clearEnv(t)
+
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatalf("LoadConfig() error = %v, want nil", err)
+		}
+		if cfg.Timezone == nil {
+			t.Fatal("Timezone = nil, want America/Lima")
+		}
+		if got := cfg.Timezone.String(); got != "America/Lima" {
+			t.Fatalf("Timezone = %q, want %q", got, "America/Lima")
+		}
+	})
+
+	t.Run("env override", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("FINANCE_AGENT_TZ", "UTC")
+
+		cfg, err := LoadConfig()
+		if err != nil {
+			t.Fatalf("LoadConfig() error = %v, want nil", err)
+		}
+		if cfg.Timezone == nil {
+			t.Fatal("Timezone = nil, want UTC")
+		}
+		if got := cfg.Timezone.String(); got != "UTC" {
+			t.Fatalf("Timezone = %q, want %q", got, "UTC")
+		}
+	})
+
+	t.Run("invalid zone", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("FINANCE_AGENT_TZ", "Mars/Olympus")
+
+		_, err := LoadConfig()
+		if err == nil {
+			t.Fatal("LoadConfig() error = nil, want an invalid timezone error")
+		}
+		if !strings.Contains(err.Error(), "FINANCE_AGENT_TZ") {
+			t.Fatalf("LoadConfig() error = %v, want it to name FINANCE_AGENT_TZ", err)
+		}
+		if !strings.Contains(err.Error(), "Mars/Olympus") {
+			t.Fatalf("LoadConfig() error = %v, want it to name the rejected value", err)
+		}
+	})
 }

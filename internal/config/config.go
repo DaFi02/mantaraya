@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Environment variable names read by LoadConfig.
@@ -31,6 +32,8 @@ const (
 	// envDBPath is the SQLite file on the persistent volume. It is the third
 	// storage mode, behind the PostgreSQL URL and ahead of the local files.
 	envDBPath = "FINANCE_AGENT_DB_PATH"
+	// envTimezone is the display location of the dashboard dates.
+	envTimezone = "FINANCE_AGENT_TZ"
 )
 
 // Defaults used when the matching environment variable is unset or empty.
@@ -40,6 +43,7 @@ const (
 	defaultGmailToken       = "./token.json"
 	defaultMonths           = 2
 	defaultCronMaxResults   = 200
+	defaultTimezone         = "America/Lima"
 )
 
 // Config holds every runtime setting of finance-agent.
@@ -84,6 +88,9 @@ type Config struct {
 	// path is cleared, so the precedence rule DATABASE_URL > DB_PATH > files
 	// lives in one place.
 	DBPath string
+	// Timezone is the location every user-facing date is rendered in
+	// (FINANCE_AGENT_TZ, default America/Lima). LoadConfig always sets it.
+	Timezone *time.Location
 }
 
 // LoadConfig builds a Config from the environment, applies defaults and
@@ -117,6 +124,13 @@ func LoadConfig() (Config, error) {
 	if err := cfg.loadCron(); err != nil {
 		return Config{}, err
 	}
+
+	tzRaw := envOr(envTimezone, defaultTimezone)
+	loc, err := time.LoadLocation(tzRaw)
+	if err != nil {
+		return Config{}, fmt.Errorf("%s: invalid timezone %q: %w", envTimezone, tzRaw, err)
+	}
+	cfg.Timezone = loc
 
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err

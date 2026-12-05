@@ -88,17 +88,18 @@ type monthComparison struct {
 // Every section counts net expense only: internal transfers and duplicates are
 // money that stayed in the user's own accounts, so they are in no bar, no
 // percentage and no month total. The chart covers the last activityDays days
-// and the category ranking covers the whole CSV.
-func buildDashboard(data *pageData, txs []agent.Transaction, now time.Time) {
+// and the category ranking covers the whole CSV. tz is the location the days
+// and months are grouped and labelled in.
+func buildDashboard(data *pageData, txs []agent.Transaction, now time.Time, tz *time.Location) {
 	data.ChartWidth = chartWidth
 	data.ChartHeight = chartRowTop + activityDays*chartRowHeight + 8
 	data.BarX = chartBarX
 	data.BarHeight = chartBarHeight
 	data.AmountX = chartAmountX
 
-	now = now.UTC()
-	windowStart := startOfDay(now).AddDate(0, 0, -(activityDays - 1))
-	windowEnd := startOfDay(now)
+	now = now.In(tz)
+	windowStart := startOfDay(now, tz).AddDate(0, 0, -(activityDays - 1))
+	windowEnd := startOfDay(now, tz)
 
 	dayTotals := make(map[string]int64, activityDays)
 	categoryTotals := make(map[string]int64)
@@ -109,12 +110,12 @@ func buildDashboard(data *pageData, txs []agent.Transaction, now time.Time) {
 		if directionClass(tx.Direction) != agent.DirectionExpense || tx.InternalTransfer || tx.DuplicateOf != "" {
 			continue
 		}
-		day := startOfDay(tx.EmailDate)
+		day := startOfDay(tx.EmailDate, tz)
 		inWindow := !day.Before(windowStart) && !day.After(windowEnd)
 		switch currencyOf(tx.Currency) {
 		case currencyPEN:
 			categoryTotals[categoryOf(tx.Category)] += tx.AmountCents
-			monthTotals[tx.EmailDate.UTC().Format("2006-01")] += tx.AmountCents
+			monthTotals[tx.EmailDate.In(tz).Format("2006-01")] += tx.AmountCents
 			if inWindow {
 				dayTotals[day.Format("2006-01-02")] += tx.AmountCents
 			}
@@ -231,10 +232,10 @@ func monthDelta(current, previous int64) string {
 	return fmt.Sprintf("%+.1f%%", float64(current-previous)*100/float64(previous))
 }
 
-// startOfDay truncates t to midnight UTC, the bucket of the daily chart.
-func startOfDay(t time.Time) time.Time {
-	t = t.UTC()
-	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+// startOfDay truncates t to midnight in loc, the bucket of the daily chart.
+func startOfDay(t time.Time, loc *time.Location) time.Time {
+	t = t.In(loc)
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, loc)
 }
 
 // categoryOf normalizes a stored category for grouping and display.

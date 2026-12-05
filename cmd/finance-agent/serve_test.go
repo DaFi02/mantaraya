@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"html"
 	"io"
 	"net"
 	"net/http"
@@ -314,4 +315,43 @@ func TestServeServerTimeouts(t *testing.T) {
 	if srv.Handler == nil {
 		t.Fatal("Handler = nil, want the serve handler")
 	}
+}
+
+// TestServeRendersDashboardInTimezone covers the wiring of the display location:
+// the page of serve renders its dates in FINANCE_AGENT_TZ, America/Lima by
+// default, and follows an override.
+func TestServeRendersDashboardInTimezone(t *testing.T) {
+	render := func(t *testing.T, tz string) string {
+		t.Helper()
+		dataDir := t.TempDir()
+		setBaseEnv(t, dataDir)
+		t.Setenv("FINANCE_AGENT_TZ", tz)
+		writeIngestTransactions(t, dataDir)
+
+		cfg, err := config.LoadConfig()
+		if err != nil {
+			t.Fatalf("LoadConfig() error = %v", err)
+		}
+		rec := httptest.NewRecorder()
+		serveHandler(cfg).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("page status = %d, want %d", rec.Code, http.StatusOK)
+		}
+		// The template escapes the "+" of a positive offset.
+		return html.UnescapeString(rec.Body.String())
+	}
+
+	t.Run("default America/Lima", func(t *testing.T) {
+		body := render(t, "")
+		if !strings.Contains(body, "Rendered at ") || !strings.Contains(body, " -05:00</p>") {
+			t.Fatalf("page =\n%s\nwant the America/Lima rendered-at line", body)
+		}
+	})
+
+	t.Run("override UTC", func(t *testing.T) {
+		body := render(t, "UTC")
+		if !strings.Contains(body, " +00:00</p>") {
+			t.Fatalf("page =\n%s\nwant the UTC rendered-at line", body)
+		}
+	})
 }

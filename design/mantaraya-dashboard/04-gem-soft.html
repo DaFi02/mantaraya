@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mantaraya — Balance · Ruby &amp; Sapphire</title>
+<style>
+  :root {
+    color-scheme: dark;
+    /* Ruby & Sapphire "soft gem" system: deep plum-navy canvas, gem gradients,
+       silky surfaces. Inspired by premium fintech dashboards (Copilot/Monarch
+       glassy dark + royal gem accents). */
+    --bg: #0a0c16;
+    --bg2: #101224;
+    --surface: rgba(255,255,255,.035);
+    --surface2: rgba(255,255,255,.065);
+    --border: rgba(148,163,255,.12);
+    --hover-bg: rgba(148,163,255,.08);
+    --border-strong: rgba(148,163,255,.25);
+    --ink: #eef0fb;
+    --muted: #9aa3c7;
+    --faint: #6a7194;
+    --ruby: #ff6b8b;
+    --ruby-soft: rgba(255,107,139,.14);
+    --ruby-line: rgba(255,107,139,.35);
+    --sapph: #7f9cff;
+    --sapph-soft: rgba(127,156,255,.13);
+    --sapph-line: rgba(127,156,255,.35);
+    --emerald: #4ade80;
+    --gold: #ecc36a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(1000px 480px at 82% -8%, rgba(255,107,139,.10), transparent 60%),
+      radial-gradient(900px 500px at 8% 108%, rgba(127,156,255,.10), transparent 60%),
+      linear-gradient(160deg, var(--bg), var(--bg2) 55%, #0c0e1d);
+    background-attachment: fixed;
+    color: var(--ink);
+    font: 15px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif;
+    min-height: 100vh;
+  }
+  .wrap { max-width: 1100px; margin: 0 auto; padding: 2rem 1.5rem 4rem; }
+
+  header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.8rem; }
+  .brand { display: flex; align-items: center; gap: .65rem; }
+  .logo {
+    width: 38px; height: 38px; border-radius: 12px;
+    background: conic-gradient(from 210deg, #ff6b8b, #7f9cff 55%, #4ade80 82%, #ff6b8b);
+    display: grid; place-items: center; font-size: 19px;
+    box-shadow: 0 0 0 1px rgba(255,255,255,.08), 0 8px 24px -8px rgba(127,156,255,.45);
+  }
+  .brand h1 { font-size: 1.12rem; margin: 0; letter-spacing: .01em; font-weight: 650; }
+  .chip { display: inline-flex; align-items: center; gap: .4rem; color: var(--muted); font-size: .76rem;
+          border: 1px solid var(--border); border-radius: 999px; padding: .3rem .8rem; background: var(--surface); }
+  .chip .live { width: 7px; height: 7px; border-radius: 50%; background: #4ade80; box-shadow: 0 0 8px 1px rgba(74,222,128,.6); }
+
+  .hero {
+    position: relative; overflow: hidden;
+    background:
+      radial-gradient(700px 260px at 18% 0%, var(--sapph-soft), transparent),
+      radial-gradient(600px 240px at 88% 105%, var(--ruby-soft), transparent),
+      linear-gradient(180deg, rgba(255,255,255,.05), rgba(255,255,255,.02));
+    border: 1px solid var(--border);
+    border-radius: 22px; padding: 2.1rem 2.2rem; margin-bottom: 1.1rem;
+  }
+  .hero::before { /* silky top edge */
+    content: ""; position: absolute; inset: 0 0 auto; height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,.32), transparent);
+  }
+  .label { color: var(--muted); font-size: .74rem; text-transform: uppercase; letter-spacing: .12em; }
+  .net { font-size: 3.4rem; font-weight: 750; letter-spacing: -.025em; margin: .4rem 0 .15rem;
+         background: linear-gradient(95deg, #ffd9e1, #ffb3c2 35%, #c5d1ff 70%, #a4b6ff);
+         -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .sub { color: var(--muted); font-size: .85rem; max-width: 60ch; }
+
+  .flowbar { display: flex; height: 12px; border-radius: 999px; overflow: hidden; margin: 1.5rem 0 .7rem;
+             background: rgba(255,255,255,.05); box-shadow: inset 0 0 0 1px var(--border); }
+  .flowbar .in { background: linear-gradient(90deg, #3ddc84, #7fe6b0); }
+  .flowbar .out { background: linear-gradient(90deg, #ff5f81, #ff8aa3); }
+  .legend { display: flex; flex-wrap: wrap; gap: 1.4rem; font-size: .85rem; color: var(--muted); }
+  .legend b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: .42rem; }
+  .dot.g { background: #4ade80; box-shadow: 0 0 6px rgba(74,222,128,.7); }
+  .dot.r { background: #ff6b8b; box-shadow: 0 0 6px rgba(255,107,139,.7); }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: .9rem; margin-bottom: 1rem; }
+  .card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 1.05rem 1.15rem;
+    transition: border-color .18s ease, transform .18s ease;
+  }
+  .card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+  .card .label { color: var(--muted); font-size: .7rem; text-transform: uppercase; letter-spacing: .09em; margin-bottom: .4rem; display:flex; align-items:center; gap:.4rem;}
+  .card .value { font-size: 1.4rem; font-weight: 680; font-variant-numeric: tabular-nums; }
+  .card .hint { color: var(--faint); font-size: .74rem; margin-top: .2rem; }
+  .card.ruby { border-color: var(--ruby-line); background: linear-gradient(160deg, var(--ruby-soft), transparent); }
+  .card.sapph { border-color: var(--sapph-line); background: linear-gradient(160deg, var(--sapph-soft), transparent); }
+  .noanim { transition: none; }
+
+  section h2 { font-size: .72rem; margin: 2.4rem 0 1rem; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .1em; }
+  .catrow { display: grid; grid-template-columns: 150px 1fr 92px; gap: 1rem; align-items: center; padding: .5rem 0; }
+  .catrow .name { font-size: .9rem; color: var(--ink); }
+  .catrow .bar { height: 9px; border-radius: 999px; background: rgba(255,255,255,.05); overflow: hidden; box-shadow: inset 0 0 0 1px var(--border); }
+  .catrow .fill { position: relative; height: 100%; border-radius: 999px; }
+  .fill.r { background: linear-gradient(90deg,#ff5f81, #ff9db0); box-shadow: 0 0 10px rgba(255,95,129,.35); }
+  .fill.b { background: linear-gradient(90deg,#5f85ff, #8fa8ff); box-shadow: 0 0 10px rgba(95,133,255,.35); }
+  .catrow .amt { text-align: right; font-variant-numeric: tabular-nums; font-size: .9rem; color: var(--ink); }
+
+  table { width: 100%; border-collapse: collapse; font-size: .87rem; }
+  th { text-align: left; color: var(--faint); font-weight: 500; font-size: .68rem; text-transform: uppercase; letter-spacing: .08em; padding: .55rem .65rem; border-bottom: 1px solid var(--border-strong); }
+  td { padding: .62rem .65rem; border-bottom: 1px solid var(--border); }
+  tr:hover td { background: var(--hover-bg); }
+  td.amt { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  td.amt.in { color: #6ff0a3; } td.amt.out { color: #ffa5ba; }
+  tr.in-bg td:first-child { border-left: 2px solid rgba(74,222,128,.5); }
+  .muted { color: var(--muted); }
+  .pill { font-size: .68rem; padding: .12rem .55rem; border-radius: 999px; }
+  .pill.dim { color: var(--muted); border: 1px solid var(--border); }
+  .pill.dup { color: #f2d289; border: 1px solid rgba(236,195,106,.35); background: rgba(236,195,106,.07); }
+  .pill.int { color: #9db3ff; border: 1px solid var(--sapph-line); background: var(--sapph-soft); }
+  .src { font-size: .74rem; color: var(--faint); }
+  .focus-visible:focus-visible { outline: 2px solid #7f9cff; outline-offset: 2px; }
+  @media (max-width: 640px) {
+    .hero { padding: 1.5rem 1.2rem; }
+    .net { font-size: 2.4rem; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *:hover { transition: none !important; transform: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><div class="logo">🐋</div><h1>Mantaraya</h1></div>
+    <div class="chip"><span class="live"></span> en vivo · Nov–Dic 2026</div>
+  </header>
+
+  <div class="hero">
+    <div class="label">Balance neto del periodo</div>
+    <div class="net">−S/ 23 409.83</div>
+    <div class="sub">Egresos externos S/ 24 714.23 · Ingresos S/ 1 304.40 · excluidas 10 transferencias internas y 34 duplicados detectados</div>
+    <div class="flowbar"><div class="in" style="width:5%"></div><div class="out" style="width:95%"></div></div>
+    <div class="legend">
+      <span><span class="dot g"></span>Ingresos <b>S/ 1 304.40</b></span>
+      <span><span class="dot r"></span>Egresos <b>S/ 24 714.23</b></span>
+      <span>USD <b>68.37</b> aparte</span>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card ruby"><div class="label">🟣 Yape + Plin</div><div class="value">S/ 8 412.00</div><div class="hint">89 movimientos</div></div>
+    <div class="card sapph"><div class="label">💳 Tarjetas</div><div class="value">S/ 3 209.44</div><div class="hint">Interbank · BCP</div></div>
+    <div class="card"><div class="label">🔁 Transferencias internas</div><div class="value">10</div><div class="hint">no cuentan como gasto neto</div></div>
+    <div class="card"><div class="label">👯 Duplicados</div><div class="value">34</div><div class="hint">S/ 3 710.40 deduplicados</div></div>
+  </div>
+
+  <section>
+    <h2>¿A dónde va el dinero?</h2>
+    <div class="catrow"><div class="name">Transfers</div><div class="bar"><div class="fill r" style="width:38%"></div></div><div class="amt">S/ 9 380</div></div>
+    <div class="catrow"><div class="name">Comida</div><div class="bar"><div class="fill r" style="width:22%"></div></div><div class="amt">S/ 5 440</div></div>
+    <div class="catrow"><div class="name">Transporte</div><div class="bar"><div class="fill b" style="width:9%"></div></div><div class="amt">S/ 2 210</div></div>
+    <div class="catrow"><div class="name">Servicios</div><div class="bar"><div class="fill b" style="width:7%"></div></div><div class="amt">S/ 1 720</div></div>
+    <div class="catrow"><div class="name">Compras</div><div class="bar"><div class="fill b" style="width:5%"></div></div><div class="amt">S/ 1 230</div></div>
+  </section>
+
+  <section>
+    <h2>Movimientos recientes</h2>
+    <table>
+      <thead><tr><th>Fecha</th><th>Detalle</th><th>Fuente</th><th style="text-align:right">Monto</th></tr></thead>
+      <tbody>
+        <tr><td class="muted">2 dic, 19:40</td><td>Yapeo a Katherina R <span class="pill int">interna</span></td><td class="src">yape</td><td class="amt out">−S/ 100.00</td></tr>
+        <tr><td class="muted">2 dic, 11:53</td><td>Plin — Javier Roberto Andia <span class="pill int">interna</span></td><td class="src">plin</td><td class="amt out">−S/ 50.00</td></tr>
+        <tr><td class="muted">1 dic, 22:06</td><td>Yapeo a Azumi N Acosta <span class="pill dup">duplicado</span></td><td class="src">yape</td><td class="amt out">−S/ 500.00</td></tr>
+        <tr><td class="muted">1 dic, 18:20</td><td>Cineplanet</td><td class="src">tarjeta</td><td class="amt out">−S/ 69.50</td></tr>
+        <tr class="in-bg"><td class="muted">28 nov, 14:02</td><td>Reembolso membresía</td><td class="src">yape</td><td class="amt in">+S/ 75.00</td></tr>
+      </tbody>
+    </table>
+  </section>
+</div>
+</body>
+</html>

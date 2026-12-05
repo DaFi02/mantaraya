@@ -712,9 +712,12 @@ func startScheduler(cfg config.Config, dbStore *db.Store, window time.Duration, 
 		MaxResults:       cfg.CronMaxResults,
 		DedupWindow:      window,
 		DB:               dbStore,
-		LLMBaseURL:       cfg.LLMBaseURL,
-		LLMAPIKey:        cfg.LLMAPIKey,
-		LLMModel:         cfg.LLMModel,
+		// The clock carries the display location; its instant is unchanged, so
+		// the fetch window (after:<unix seconds>) stays the same.
+		Now:        func() time.Time { return time.Now().In(cfg.Timezone) },
+		LLMBaseURL: cfg.LLMBaseURL,
+		LLMAPIKey:  cfg.LLMAPIKey,
+		LLMModel:   cfg.LLMModel,
 		Logf: func(format string, args ...any) {
 			fmt.Fprintf(stdout, "scheduler: "+format+"\n", args...)
 		},
@@ -746,7 +749,7 @@ func serveHandler(cfg config.Config) http.Handler {
 // upserts the incoming notification there, while the connect routes and the
 // event stream stay unchanged.
 func serveHandlerWithDB(cfg config.Config, dbStore *db.Store) http.Handler {
-	pageDeps := web.Deps{DataDir: cfg.DataDir, DashToken: cfg.DashToken}
+	pageDeps := web.Deps{DataDir: cfg.DataDir, DashToken: cfg.DashToken, TZ: cfg.Timezone}
 	ingestDeps := web.IngestDeps{
 		DataDir: cfg.DataDir,
 		Token:   os.Getenv(web.IngestEnvToken),

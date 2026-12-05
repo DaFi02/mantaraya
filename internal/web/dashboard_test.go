@@ -241,3 +241,62 @@ func TestMonthDelta(t *testing.T) {
 		})
 	}
 }
+
+// dayRow returns the activity chart group of one day label.
+func dayRow(t *testing.T, days, label string) string {
+	t.Helper()
+	for _, group := range strings.Split(days, "<g>") {
+		if strings.Contains(group, ">"+label+"</text>") {
+			return group
+		}
+	}
+	t.Fatalf("days section =\n%s\nwant a row for %q", days, label)
+	return ""
+}
+
+// TestDashboardDayHeadingsUseTimezone covers the daily chart and the month
+// comparison under a display location: an amount posted at 03:00 UTC is the
+// previous day in Lima, so it lands on that day's heading and that month's
+// title.
+func TestDashboardDayHeadingsUseTimezone(t *testing.T) {
+	lima, err := time.LoadLocation("America/Lima")
+	if err != nil {
+		t.Fatalf("load America/Lima: %v", err)
+	}
+	dir := t.TempDir()
+	writeTransactions(t, dir, []agent.Transaction{{
+		ID:           "tx-lima-night",
+		EmailFrom:    "notificaciones@yape.pe",
+		EmailSubject: "Pago de menu",
+		EmailDate:    time.Date(2026, 12, 11, 3, 0, 0, 0, time.UTC),
+		Direction:    agent.DirectionExpense,
+		AmountCents:  4500,
+		Currency:     "PEN",
+		Category:     "food",
+		Source:       "yape",
+		Confidence:   0.9,
+	}})
+
+	rec := httptest.NewRecorder()
+	Handler(Deps{DataDir: dir, Now: func() time.Time { return dashboardNow }, TZ: lima}).
+		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	body := html.UnescapeString(rec.Body.String())
+
+	days := between(t, body, `<section class="dash days">`, "</section>")
+	if got := dayRow(t, days, "2026-12-10"); !strings.Contains(got, "S/ 45.00") {
+		t.Fatalf("2026-12-10 row =\n%s\nwant the amount of a 03:00 UTC movement", got)
+	}
+	if got := dayRow(t, days, "2026-12-11"); strings.Contains(got, "S/ 45.00") {
+		t.Fatalf("2026-12-11 row =\n%s\nwant no amount in Lima, where it is still the 10th", got)
+	}
+
+	months := between(t, body, `<section class="dash months">`, "</section>")
+	for _, want := range []string{"2026-12", "S/ 45.00"} {
+		if !strings.Contains(months, want) {
+			t.Fatalf("months section =\n%s\nwant it to contain %q", months, want)
+		}
+	}
+}

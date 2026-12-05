@@ -96,6 +96,7 @@ if present and exported variables win.
 | `FINANCE_AGENT_DATABASE_URL` | (none) | PostgreSQL connection string. When set, PostgreSQL is the source of truth and the local files become a fallback/export. It wins over `FINANCE_AGENT_DB_PATH`. |
 | `DATABASE_URL` | (none) | Fallback of `FINANCE_AGENT_DATABASE_URL` when that variable is unset (a hosting platform usually injects this name). |
 | `FINANCE_AGENT_DB_PATH` | (none) | SQLite database file on the persistent volume, e.g. `/data/mantaraya.db`. When set (and no database URL), SQLite is the source of truth of the dashboard, webhook, scheduler and import, and that data survives a redeploy. Unset keeps the legacy files. See [Persistence](#persistence). |
+| `FINANCE_AGENT_TZ` | `America/Lima` | IANA time zone every user-facing date is rendered in: the `Rendered at` line, the daily activity headings, the month comparison and the transaction table of the dashboard. An unknown zone fails at startup with an error naming the variable. |
 
 `auth`, `fetch`, `report` and `serve` never read the LLM settings, so they keep
 working while the API details are unset. `analyze` fails fast and names the

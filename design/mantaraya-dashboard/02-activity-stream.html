@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mantaraya — Actividad</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg:#0b0e14; --sur:#12161f; --sur2:#181d29; --br:#232837;
+    --ink:#e8ecf4; --mut:#8791a5; --fnt:#5a6377;
+    --pos:#4ade80; --neg:#fb7185; --acc:#7dd3fc; --gold:#fbbf24;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,"Segoe UI",Roboto,sans-serif}
+  .wrap{max-width:720px;margin:0 auto;padding:1.5rem 1rem 4rem}
+  header{display:flex;justify-content:space-between;align-items:center;margin-bottom:1.2rem}
+  h1{font-size:1.05rem;margin:0}
+  .when{color:var(--fnt);font-size:.78rem}
+
+  .totals{display:flex;gap:.75rem;margin-bottom:1.5rem}
+  .t{flex:1;background:var(--sur);border:1px solid var(--br);border-radius:14px;padding:.85rem 1rem}
+  .t .l{color:var(--mut);font-size:.68rem;text-transform:uppercase;letter-spacing:.08em}
+  .t .v{font-size:1.2rem;font-weight:650;margin-top:.2rem}
+  .t.in .v{color:var(--pos)} .t.out .v{color:var(--neg)}
+
+  .spark{background:var(--sur);border:1px solid var(--br);border-radius:14px;padding:1rem;margin-bottom:1.5rem}
+  .spark .l{color:var(--mut);font-size:.72rem;text-transform:uppercase;letter-spacing:.08em;margin-bottom:.6rem}
+  svg{width:100%;height:auto;display:block}
+  .cap{color:var(--fnt);font-size:.72rem;margin-top:.4rem}
+
+  .day{margin-bottom:1.4rem}
+  .dayhead{display:flex;justify-content:space-between;align-items:baseline;color:var(--fnt);font-size:.75rem;text-transform:uppercase;letter-spacing:.06em;margin-bottom:.3rem}
+  .dayhead .sum{font-variant-numeric:tabular-nums}
+  .item{display:flex;gap:.8rem;align-items:center;padding:.7rem .6rem;border-radius:10px}
+  .item:hover{background:var(--sur)}
+  .ico{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;font-size:17px;flex-shrink:0}
+  .ico.out{background:var(--sur2);border:1px solid var(--br)}
+  .ico.in{background:#12271a;border:1px solid #1d4d31}
+  .meta{flex:1;min-width:0}
+  .meta .n{font-size:.92rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .meta .s{color:var(--fnt);font-size:.75rem}
+  .amt{font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap}
+  .amt.out{color:var(--ink)} .amt.in{color:var(--pos)}
+  .tag{font-size:.68rem;color:var(--fnt);border:1px solid var(--br);border-radius:999px;padding:.05rem .45rem;margin-left:.4rem}
+  .focus-visible:focus-visible{outline:2px solid var(--acc)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>🐋 Mantaraya</h1><div class="when">Dic 2026</div></header>
+
+  <div class="totals">
+    <div class="t out"><div class="l">Gastado este mes</div><div class="v">S/ 4 218.30</div></div>
+    <div class="t in"><div class="l">Ingresado</div><div class="v">S/ 675.00</div></div>
+  </div>
+
+  <div class="spark">
+    <div class="l">Gasto diario · últimos 30 días</div>
+    <svg viewBox="0 0 640 90" role="img" aria-label="Gráfico de gasto diario">
+      <g>
+        <rect x="0"   y="62" width="14" height="26" rx="3" fill="#232837"/>
+        <rect x="22"  y="48" width="14" height="40" rx="3" fill="#3b4256"/>
+        <rect x="44"  y="70" width="14" height="18" rx="3" fill="#232837"/>
+        <rect x="66"  y="30" width="14" height="58" rx="3" fill="#606a85"/>
+        <rect x="88"  y="55" width="14" height="33" rx="3" fill="#3b4256"/>
+        <rect x="110" y="42" width="14" height="46" rx="3" fill="#3b4256"/>
+        <rect x="132" y="66" width="14" height="22" rx="3" fill="#232837"/>
+        <rect x="154" y="20" width="14" height="68" rx="3" fill="#8b95b2"/>
+        <rect x="176" y="52" width="14" height="36" rx="3" fill="#3b4256"/>
+        <rect x="198" y="60" width="14" height="28" rx="3" fill="#232837"/>
+        <rect x="220" y="36" width="14" height="52" rx="3" fill="#606a85"/>
+        <rect x="242" y="58" width="14" height="30" rx="3" fill="#3b4256"/>
+        <rect x="264" y="12" width="14" height="76" rx="3" fill="#fb7185"/>
+        <rect x="286" y="50" width="14" height="38" rx="3" fill="#3b4256"/>
+        <rect x="308" y="64" width="14" height="24" rx="3" fill="#232837"/>
+        <rect x="330" y="44" width="14" height="44" rx="3" fill="#606a85"/>
+        <rect x="352" y="26" width="14" height="62" rx="3" fill="#7aa5f0"/>
+        <rect x="374" y="56" width="14" height="32" rx="3" fill="#3b4256"/>
+        <rect x="396" y="68" width="14" height="20" rx="3" fill="#232837"/>
+        <rect x="418" y="38" width="14" height="50" rx="3" fill="#606a85"/>
+        <rect x="440" y="54" width="14" height="34" rx="3" fill="#3b4256"/>
+        <rect x="462" y="46" width="14" height="42" rx="3" fill="#606a85"/>
+        <rect x="484" y="24" width="14" height="64" rx="3" fill="#8b95b2"/>
+        <rect x="506" y="60" width="14" height="28" rx="3" fill="#232837"/>
+        <rect x="528" y="40" width="14" height="48" rx="3" fill="#606a85"/>
+        <rect x="550" y="18" width="14" height="70" rx="3" fill="#fb7185"/>
+        <rect x="572" y="55" width="14" height="33" rx="3" fill="#b36a79"/>
+        <rect x="594" y="47" width="14" height="41" rx="3" fill="#606a85"/>
+        <rect x="616" y="33" width="14" height="55" rx="3" fill="#8b95b2"/>
+      </g>
+    </svg>
+    <div class="cap">picos = compras grandes · los barras suaves son días típicos</div>
+  </div>
+
+  <div class="day">
+    <div class="dayhead"><span>Hoy · 3 dic</span><span class="sum">−S/ 180.50</span></div>
+    <div class="item"><div class="ico out">🟣</div><div class="meta"><div class="n">Yapeo a Katherina R Damian <span class="tag">interna</span></div><div class="s">yape · 00:48</div></div><div class="amt out">−S/ 100.00</div></div>
+    <div class="item"><div class="ico out">🍕</div><div class="meta"><div class="n">Papa Johns</div><div class="s">tarjeta BCP · 13:15</div></div><div class="amt out">−S/ 49.90</div></div>
+    <div class="item"><div class="ico out">🚌</div><div class="meta"><div class="n">Metropolitano recarga</div><div class="s">plin · 07:40</div></div><div class="amt out">−S/ 30.60</div></div>
+  </div>
+
+  <div class="day">
+    <div class="dayhead"><span>Ayer · 2 dic</span><span class="sum">−S/ 655.00</span></div>
+    <div class="item"><div class="ico out">💜</div><div class="meta"><div class="n">Yapeo a Azumi N Acosta <span class="tag" style="color:var(--gold)">dup</span></div><div class="s">yape · 22:07</div></div><div class="amt out">−S/ 500.00</div></div>
+    <div class="item"><div class="ico out">💚</div><div class="meta"><div class="n">Plin — Javier Andia <span class="tag" style="color:var(--acc)">interna</span></div><div class="s">plin · 11:53</div></div><div class="amt out">−S/ 50.00</div></div>
+    <div class="item"><div class="ico out">🎬</div><div class="meta"><div class="n">Cineplanet</div><div class="s">tarjeta · 18:22</div></div><div class="amt out">−S/ 69.50</div></div>
+    <div class="item"><div class="ico out">🍔</div><div class="meta"><div class="n">Bembos</div><div class="s">yape promos · 21:10</div></div><div class="amt out">−S/ 35.50</div></div>
+  </div>
+
+  <div class="day">
+    <div class="dayhead"><span>30 nov</span><span class="sum">−S/ 312.00</span></div>
+    <div class="item"><div class="ico in">💰</div><div class="meta"><div class="n">Reembolso Marcela</div><div class="s">yape · 15:30</div></div><div class="amt in">+S/ 75.00</div></div>
+    <div class="item"><div class="ico out">🛒</div><div class="meta"><div class="n">Tottus</div><div class="s">tarjeta · 12:00</div></div><div class="amt out">−S/ 387.00</div></div>
+  </div>
+</div>
+</body>
+</html>

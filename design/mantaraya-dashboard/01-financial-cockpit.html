@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mantaraya — Balance</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0e14; --surface: #12161f; --surface2: #181d29; --border: #232837;
+    --ink: #e8ecf4; --muted: #8791a5; --faint: #5a6377;
+    --pos: #4ade80; --pos-dim: #14532d; --neg: #fb7185; --neg-dim: #4c1420;
+    --accent: #7dd3fc; --gold: #fbbf24;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background:
+      radial-gradient(1200px 500px at 80% -10%, rgba(125,211,252,.07), transparent),
+      radial-gradient(900px 400px at 10% 110%, rgba(74,222,128,.05), transparent),
+      var(--bg);
+    color: var(--ink);
+    font: 15px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif;
+    min-height: 100vh;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 2rem 1.5rem 4rem; }
+  header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 2rem; }
+  .brand { display: flex; align-items: center; gap: .6rem; }
+  .logo { width: 34px; height: 34px; border-radius: 10px; background: linear-gradient(135deg,#7dd3fc,#4ade80);
+          display: grid; place-items: center; font-size: 18px; }
+  h1 { font-size: 1.15rem; margin: 0; letter-spacing: .01em; }
+  .when { color: var(--faint); font-size: .8rem; }
+
+  .hero {
+    background: linear-gradient(180deg, var(--surface2), var(--surface));
+    border: 1px solid var(--border); border-radius: 20px; padding: 2rem;
+    margin-bottom: 1.25rem;
+  }
+  .hero .label { color: var(--muted); font-size: .78rem; text-transform: uppercase; letter-spacing: .1em; }
+  .hero .net { font-size: 3.2rem; font-weight: 700; letter-spacing: -.02em; margin: .35rem 0 .2rem; }
+  .hero .net.poor { color: var(--neg); }
+  .hero .sub { color: var(--muted); font-size: .85rem; }
+  .flowbar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; margin: 1.4rem 0 .6rem; background: var(--border); }
+  .flowbar .in { background: var(--pos); }
+  .flowbar .out { background: var(--neg); }
+  .legend { display: flex; gap: 1.5rem; font-size: .85rem; color: var(--muted); }
+  .legend b { color: var(--ink); font-weight: 600; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: .4rem; }
+  .dot.g { background: var(--pos); } .dot.r { background: var(--neg); }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 1rem; margin-bottom: 2rem; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 1.1rem 1.2rem; }
+  .card .label { color: var(--muted); font-size: .72rem; text-transform: uppercase; letter-spacing: .08em; margin-bottom: .35rem; }
+  .card .value { font-size: 1.35rem; font-weight: 650; }
+  .card .hint { color: var(--faint); font-size: .75rem; margin-top: .2rem; }
+  .card.wide { grid-column: span 2; }
+  @media (max-width: 700px) { .card.wide { grid-column: span 1; } }
+
+  section h2 { font-size: .95rem; margin: 2.2rem 0 1rem; color: var(--muted); font-weight: 600; }
+  .catrow { display: grid; grid-template-columns: 130px 1fr 90px; gap: .9rem; align-items: center; padding: .55rem 0; }
+  .catrow .name { font-size: .9rem; }
+  .catrow .bar { height: 8px; border-radius: 999px; background: var(--surface2); position: relative; overflow: hidden; }
+  .catrow .fill { position: absolute; inset: 0 auto 0 0; border-radius: 999px; background: linear-gradient(90deg,#7dd3fc,#4ade80); }
+  .catrow .amt { text-align: right; font-variant-numeric: tabular-nums; font-size: .9rem; }
+
+  table { width: 100%; border-collapse: collapse; font-size: .87rem; }
+  th { text-align: left; color: var(--faint); font-weight: 500; font-size: .72rem; text-transform: uppercase; letter-spacing: .07em; padding: .5rem .6rem; border-bottom: 1px solid var(--border); }
+  td { padding: .6rem; border-bottom: 1px solid var(--border); }
+  tr:hover td { background: var(--surface2); }
+  td.amt { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  td.amt.in { color: var(--pos); } td.amt.out { color: var(--neg); }
+  .muted { color: var(--muted); }
+  .pill { font-size: .7rem; padding: .1rem .55rem; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+  .pill.dup { color: var(--gold); border-color: rgba(251,191,36,.3); }
+  .pill.int { color: var(--accent); border-color: rgba(125,211,252,.3); }
+  a { color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand"><div class="logo">🐋</div><h1>Mantaraya</h1></div>
+    <div class="when">Actualizado hace 2 min · Nov–Dic 2026</div>
+  </header>
+
+  <div class="hero">
+    <div class="label">Balance neto del periodo</div>
+    <div class="net">−S/ 23 409.83</div>
+    <div class="sub">Egresos externos S/ 24 714.23 · Ingresos S/ 1 304.40 · excluye 10 internas y 34 duplicados</div>
+    <div class="flowbar"><div class="in" style="width:5%"></div><div class="out" style="width:95%"></div></div>
+    <div class="legend">
+      <span><span class="dot g"></span>Ingresos <b>S/ 1 304.40</b></span>
+      <span><span class="dot r"></span>Egresos <b>S/ 24 714.23</b></span>
+      <span>+ <b>USD 68.37</b></span>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card"><div class="label">Yape + Plin</div><div class="value">S/ 8 412.00</div><div class="hint">89 movimientos</div></div>
+    <div class="card"><div class="label">Tarjetas</div><div class="value">S/ 3 209.44</div><div class="hint">Interbank · BCP</div></div>
+    <div class="card wide"><div class="label">Top categoría</div><div class="value">Transferencias <span class="muted" style="font-size:.9rem">vs</span> Comida</div><div class="hint">las transferencias a terceros lideran; comida es el gasto discresionario #1</div></div>
+  </div>
+
+  <section>
+    <h2>¿A dónde va el dinero?</h2>
+    <div class="catrow"><div class="name">Transfers</div><div class="bar"><div class="fill" style="width:38%"></div></div><div class="amt">S/ 9 380</div></div>
+    <div class="catrow"><div class="name">Comida</div><div class="bar"><div class="fill" style="width:22%"></div></div><div class="amt">S/ 5 440</div></div>
+    <div class="catrow"><div class="name">Transporte</div><div class="bar"><div class="fill" style="width:9%"></div></div><div class="amt">S/ 2 210</div></div>
+    <div class="catrow"><div class="name">Servicios</div><div class="bar"><div class="fill" style="width:7%"></div></div><div class="amt">S/ 1 720</div></div>
+    <div class="catrow"><div class="name">Compras</div><div class="bar"><div class="fill" style="width:5%"></div></div><div class="amt">S/ 1 230</div></div>
+  </section>
+
+  <section>
+    <h2>Movimientos recientes</h2>
+    <table>
+      <thead><tr><th>Fecha</th><th>Detalle</th><th>Fuente</th><th style="text-align:right">Monto</th></tr></thead>
+      <tbody>
+        <tr><td class="muted">2 dic, 19:40</td><td>Yapeo a Katherina R <span class="pill int">interna</span></td><td class="muted">yape</td><td class="amt out">−S/ 100.00</td></tr>
+        <tr><td class="muted">2 dic, 11:53</td><td>Plin — Javier Roberto Andia <span class="pill int">interna</span></td><td class="muted">plin</td><td class="amt out">−S/ 50.00</td></tr>
+        <tr><td class="muted">1 dic, 22:06</td><td>Yapeo a Azumi N Acosta <span class="pill dup">duplicado</span></td><td class="muted">yape</td><td class="amt out">−S/ 500.00</td></tr>
+        <tr><td class="muted">1 dic, 18:20</td><td>Cineplanet deposited</td><td class="muted">tarjeta</td><td class="amt out">−S/ 69.50</td></tr>
+        <tr><td class="muted">28 nov, 14:02</td><td>Reembolso membresía</td><td class="muted">yape</td><td class="amt in">+S/ 75.00</td></tr>
+      </tbody>
+    </table>
+  </section>
+</div>
+</body>
+</html>

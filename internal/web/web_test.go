@@ -1,6 +1,7 @@
 package web
 
 import (
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -454,5 +455,91 @@ func TestHandlerExcludesInternalAndDuplicatesFromTotals(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Fatalf("body =\n%s\nwant the fixed badge %q", body, want)
 		}
+	}
+}
+
+// serveIn renders one response of a fresh handler for dataDir whose clock is
+// pinned to now and whose display location is tz (nil keeps UTC).
+func serveIn(t *testing.T, dataDir string, now time.Time, tz *time.Location) (int, string) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	Handler(Deps{DataDir: dataDir, Now: func() time.Time { return now }, TZ: tz}).
+		ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	return rec.Code, rec.Body.String()
+}
+
+// TestHandlerRendersInTimezone covers the display location: with TZ set, the
+// "Rendered at" line and the table dates carry that zone's offset and date,
+// while a nil TZ keeps the UTC rendering.
+func TestHandlerRendersInTimezone(t *testing.T) {
+	lima, err := time.LoadLocation("America/Lima")
+	if err != nil {
+		t.Fatalf("load America/Lima: %v", err)
+	}
+	// 12:00 UTC is 07:00 in Lima on the same date; the fixture dates are
+	// 10:30 and 08:00 UTC, which are 05:30 and 03:00 in Lima.
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
+	t.Run("Lima", func(t *testing.T) {
+		dir := t.TempDir()
+		writeTransactions(t, dir, testTransactions())
+
+		code, body := serveIn(t, dir, now, lima)
+		if code != http.StatusOK {
+			t.Fatalf("status = %d, want %d", code, http.StatusOK)
+		}
+		// The template escapes the "+" of the offset as an HTML entity, so read
+		// the rendered text.
+		body = html.UnescapeString(body)
+		for _, want := range []string{
+			"Rendered at 2026-12-15 07:00:00 -05:00",
+			"2024-05-01 05:30",
+			"2024-05-02 03:00",
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("body =\n%s\nwant it to contain %q", body, want)
+			}
+		}
+	})
+
+	t.Run("nil TZ keeps UTC", func(t *testing.T) {
+		dir := t.TempDir()
+		writeTransactions(t, dir, testTransactions())
+
+		code, body := serveIn(t, dir, now, nil)
+		if code != http.StatusOK {
+			t.Fatalf("status = %d, want %d", code, http.StatusOK)
+		}
+		body = html.UnescapeString(body)
+		for _, want := range []string{
+			"Rendered at 2026-12-15 12:00:00 +00:00",
+			"2024-05-01 10:30",
+			"2024-05-02 08:00",
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("body =\n%s\nwant it to contain %q", body, want)
+			}
+		}
+	})
+}
+
+// TestHandlerPreservesUtcDefaultsWithoutTimezone covers the previous behavior of
+// a handler without TZ: the table dates and the Rendered line are the UTC ones
+// the page always showed.
+func TestHandlerPreservesUtcDefaultsWithoutTimezone(t *testing.T) {
+	dir := t.TempDir()
+	writeTransactions(t, dir, testTransactions())
+
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	code, body := serveIn(t, dir, now, nil)
+	if code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", code, http.StatusOK)
+	}
+	card := between(t, body, `<section class="cards">`, "</section>")
+	if !strings.Contains(card, "<li>S/ 1500.00</li>") {
+		t.Fatalf("cards =\n%s\nwant the unchanged UTC totals", card)
+	}
+	if !strings.Contains(body, "2024-05-02 08:00") {
+		t.Fatalf("body =\n%s\nwant the UTC table date", body)
 	}
 }

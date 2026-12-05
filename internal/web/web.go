@@ -35,6 +35,8 @@ type Deps struct {
 	// DashToken is the dashboard access token (DashEnvToken). Empty means the
 	// page is served unprotected, so it warns about it.
 	DashToken string
+	// TZ is the location every user-facing date is rendered in. Nil keeps UTC.
+	TZ *time.Location
 }
 
 // Handler returns the http.Handler that serves the single transactions page.
@@ -48,15 +50,26 @@ func Handler(deps Deps) http.Handler {
 	return &handler{
 		dataDir:      deps.DataDir,
 		now:          now,
+		tz:           displayLocation(deps.TZ),
 		transactions: deps.Transactions,
 		dashToken:    deps.DashToken,
 		page:         template.Must(template.New("page").Parse(pageTemplate)),
 	}
 }
 
+// displayLocation returns the location every user-facing date is rendered in. A
+// nil location keeps UTC, the rendering of a Deps without TZ.
+func displayLocation(loc *time.Location) *time.Location {
+	if loc == nil {
+		return time.UTC
+	}
+	return loc
+}
+
 type handler struct {
 	dataDir      string
 	now          func() time.Time
+	tz           *time.Location
 	transactions func(ctx context.Context) ([]agent.Transaction, error)
 	dashToken    string
 	page         *template.Template
@@ -69,7 +82,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data := buildPage(txs, h.now())
+	data := buildPage(txs, h.now(), h.tz)
 	data.Nonce = nonceFor(w, r)
 	data.Unprotected = h.dashToken == ""
 
@@ -114,7 +127,7 @@ func readTransactions(dataDir string) ([]agent.Transaction, error) {
 
 // pageData is what the template renders.
 type pageData struct {
-	// RenderedAt is the page generation time, in UTC.
+	// RenderedAt is the page generation time, in the display location.
 	RenderedAt string
 	// Empty is true when there is no transaction to list.
 	Empty bool
@@ -189,8 +202,9 @@ var (
 )
 
 // buildPage sorts the transactions and derives the summary cards, the dashboard
-// sections and the table rows. now is the clock of the relative sections.
-func buildPage(txs []agent.Transaction, now time.Time) pageData {
+// sections and the table rows. now is the clock of the relative sections and tz
+// the location every displayed date is rendered in.
+func buildPage(txs []agent.Transaction, now time.Time, tz *time.Location) pageData {
 	sorted := make([]agent.Transaction, len(txs))
 	copy(sorted, txs)
 	sort.SliceStable(sorted, func(i, j int) bool {
@@ -202,7 +216,7 @@ func buildPage(txs []agent.Transaction, now time.Time) pageData {
 	})
 
 	data := pageData{
-		RenderedAt: time.Now().UTC().Format("2006-01-02 15:04:05 UTC"),
+		RenderedAt: now.In(tz).Format("2006-01-02 15:04:05 -07:00"),
 		Empty:      len(sorted) == 0,
 		Total:      len(sorted),
 		Income:     directionSummary{},
@@ -230,7 +244,7 @@ func buildPage(txs []agent.Transaction, now time.Time) pageData {
 			data.Unknown++
 		}
 		data.Transactions = append(data.Transactions, row{
-			Date:         tx.EmailDate.UTC().Format("2006-01-02 15:04"),
+			Date:         tx.EmailDate.In(tz).Format("2006-01-02 15:04"),
 			From:         tx.EmailFrom,
 			Subject:      tx.EmailSubject,
 			Direction:    direction,
@@ -245,7 +259,7 @@ func buildPage(txs []agent.Transaction, now time.Time) pageData {
 	}
 	data.Income.Totals = incomeTotals.humanized()
 	data.Expense.Totals = expenseTotals.humanized()
-	buildDashboard(&data, sorted, now)
+	buildDashboard(&data, sorted, now, tz)
 	return data
 }
 

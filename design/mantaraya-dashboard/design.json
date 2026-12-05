@@ -1,0 +1,35 @@
+{
+  "title": "Mantaraya dashboard",
+  "brief": "Interactive personal finance dashboard for mantaraya (go backend, html/template only — no JS frameworks, inline SVG allowed). Shows net income vs expenses, categories, monthly comparison, recent transactions, internal transfers and duplicates excluded from net sums. Dark theme already established; make it feel like a premium personal finance product, not a generic admin panel. Spanish labels. Single user, mobile-friendly.",
+  "feature": "odd/tasks/expenses-mail-agent.md",
+  "artboards": [
+    {
+      "file": "01-financial-cockpit.html",
+      "title": "Financial cockpit (hero net-flow)",
+      "tradeoff": "Strong single net-position focus with income/expense split bar; category detail below; hides month density at a glance in favor of one big number",
+      "width": 1440,
+      "height": 960
+    },
+    {
+      "file": "02-activity-stream.html",
+      "title": "Activity stream (feed-first)",
+      "tradeoff": "Chronological feed front and center with inline mini-chart; spending totals compact at top; weaker big-number impact but better for daily check-ins",
+      "width": 1440,
+      "height": 960
+    },
+    {
+      "file": "03-monthly-trends.html",
+      "title": "Monthly trends (analytics-first)",
+      "tradeoff": "Chart-dominant layout with month selector and category bars; best for analysis, weakest for quick glance of current balance",
+      "width": 1440,
+      "height": 960
+    },
+    {
+      "file": "04-gem-soft.html",
+      "title": "Gem soft (ruby & sapphire)",
+      "tradeoff": "Premium silky gem aesthetic: ruby for outflow, sapphire for insight, glassy surfaces, gradient numbers; richest visual identity, most CSS to maintain",
+      "width": 1440,
+      "height": 960
+    }
+  ]
+}

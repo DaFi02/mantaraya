@@ -1,0 +1,17 @@
+{
+  "arrangement": "free",
+  "positions": {
+    "01-financial-cockpit.html": {
+      "x": 0,
+      "y": 118
+    },
+    "02-activity-stream.html": {
+      "x": 1325,
+      "y": 82
+    },
+    "03-monthly-trends.html": {
+      "x": 3040,
+      "y": 118
+    }
+  }
+}
