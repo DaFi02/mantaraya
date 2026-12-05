@@ -76,9 +76,10 @@ type IngestDeps struct {
 }
 
 // MessageSink is the database half of the webhook. db.Store satisfies it, so a
-// deployment with DATABASE_URL stores the notification in PostgreSQL instead of
-// messages.json. MessageExists is the cross-restart duplicate check: the
-// primary key of the table backs it up when the lookup misses.
+// deployment with DATABASE_URL or FINANCE_AGENT_DB_PATH stores the notification
+// in that database instead of messages.json. MessageExists is the cross-restart
+// duplicate check: the primary key of the table backs it up when the lookup
+// misses.
 type MessageSink interface {
 	MessageExists(ctx context.Context, id string) bool
 	UpsertMessage(ctx context.Context, msg store.Message) error

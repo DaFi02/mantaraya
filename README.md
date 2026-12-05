@@ -93,8 +93,9 @@ if present and exported variables win.
 | `FINANCE_AGENT_DASH_TOKEN` | (none) | Access token of the dashboard: `GET /` and `GET /events` then answer `401` with a token form until it is entered, and the accepted token is remembered in the `dash_sid` cookie for 7 days. Unset leaves the dashboard open for local development and shows a red **Unprotected** banner. See [Security](#security). |
 | `FINANCE_AGENT_CRON_HOURS` | (none = off) | Hours between the Gmail scheduler ticks of `serve`, fractions allowed (`0.5` = every 30 minutes). `6` fetches and analyzes four times a day. `0` or unset leaves the scheduler off; see [Scheduler mode](#scheduler-mode-pull-based-gmail). |
 | `FINANCE_AGENT_CRON_MAX_RESULTS` | `200` | New messages one scheduler tick fetches at most, so a first tick on a large mailbox stays bounded. |
-| `FINANCE_AGENT_DATABASE_URL` | (none) | PostgreSQL connection string. When set, PostgreSQL is the source of truth and the local files become a fallback/export. |
+| `FINANCE_AGENT_DATABASE_URL` | (none) | PostgreSQL connection string. When set, PostgreSQL is the source of truth and the local files become a fallback/export. It wins over `FINANCE_AGENT_DB_PATH`. |
 | `DATABASE_URL` | (none) | Fallback of `FINANCE_AGENT_DATABASE_URL` when that variable is unset (a hosting platform usually injects this name). |
+| `FINANCE_AGENT_DB_PATH` | (none) | SQLite database file on the persistent volume, e.g. `/data/mantaraya.db`. When set (and no database URL), SQLite is the source of truth of the dashboard, webhook, scheduler and import, and that data survives a redeploy. Unset keeps the legacy files. See [Persistence](#persistence). |
 
 `auth`, `fetch`, `report` and `serve` never read the LLM settings, so they keep
 working while the API details are unset. `analyze` fails fast and names the
@@ -115,8 +116,47 @@ client secret private anyway.
 
 ## Persistence
 
-By default the agent keeps everything in local files: `data/messages.json` for
-the fetched emails and `data/transactions.csv` for the classified movements.
+The agent has three storage modes, and the same commands, dashboard, webhook and
+scheduler run on all of them. Precedence is one rule:
+`DATABASE_URL` > `FINANCE_AGENT_DB_PATH` > files.
+
+| Mode | Enabled by | Where the data lives | Use it when |
+| --- | --- | --- | --- |
+| PostgreSQL | `FINANCE_AGENT_DATABASE_URL` or `DATABASE_URL` | A managed/server database | You have a PostgreSQL server, more than one replica, or its backups. |
+| SQLite on the volume | `FINANCE_AGENT_DB_PATH=/data/mantaraya.db` | One file on the persistent volume | A single-replica deployment with a volume and no managed database - the NaN Apps case. |
+| Legacy files | nothing (default) | `data/messages.json` + `data/transactions.csv` | Local runs and trials. |
+
+### SQLite on the persistent volume (recommended for NaN Apps)
+
+NaN Apps offers no managed database and its docs recommend SQLite on the
+persistent volume. Point the agent at a file there:
+
+```sh
+FINANCE_AGENT_DATA_DIR=/data
+FINANCE_AGENT_DB_PATH=/data/mantaraya.db
+```
+
+- The file is created on the first boot (the parent directory is created if the
+  volume is empty), migrated, and named in the log: `sqlite persistence at
+  /data/mantaraya.db`. Every later start reads the same file, so the dashboard
+  rows, the ingested notifications and the scheduler output survive a redeploy.
+- The schema is the same as the PostgreSQL one, expressed for SQLite: integer
+  unix seconds for the date columns, `0`/`1` for the flags, `INTEGER` for the
+  counters, primary keys on `messages.id` and `transactions.id`. The conversion
+  happens inside `internal/db`, so the commands and the dashboard never see the
+  difference.
+- The driver is `modernc.org/sqlite`, a pure-Go implementation: no CGO, so the
+  static distroless image keeps building and running unchanged.
+- Backup is a file copy: stop the process (or copy when idle) and copy
+  `/data/mantaraya.db`. Restoring is putting the file back. Nothing else holds
+  state - `messages.json` and `transactions.csv` are not written in this mode.
+- A file that cannot be opened or migrated logs a `WARN` and the command
+  continues in file mode, exactly like a failing PostgreSQL, so a broken volume
+  never keeps the agent from starting.
+- One SQLite file handles one process: keep the replica count at one. Use
+  PostgreSQL when you need several.
+
+### PostgreSQL
 
 Set `FINANCE_AGENT_DATABASE_URL` (preferred) or the generic `DATABASE_URL` to a
 PostgreSQL connection string and PostgreSQL becomes the source of truth instead:
@@ -129,30 +169,36 @@ PostgreSQL connection string and PostgreSQL becomes the source of truth instead:
   direction, amount, counterparty, category, source, internal-transfer,
   duplicate and format columns of the analyses) plus the `email_date`,
   `counterparty` and `amount_cents` indexes. Everything is mapped explicitly;
-  there are no JSON columns.
+  there are no JSON columns. The SQLite list carries the same tables and
+  indexes with its own column types.
 - `fetch`, the scheduler and the `/v1/notifications` webhook upsert messages by
   ID, so a retry or a repeated notification is idempotent. The webhook also
   checks the stored ID before writing, which keeps the duplicate answer correct
   across a restart.
 - `analyze` and the scheduler read the messages of the lookback window from the
   database and upsert the transactions there; the page of `serve` lists the
-  transactions table. Both fall back to `messages.json` when the database is
-  disabled or still empty.
+  transactions table. Both fall back to `messages.json` when no database is
+  configured or it is still empty.
 - The first time a database boots with no transaction, an existing
   `data/transactions.csv` is imported once and never again. After that the CSV
   is only an export: database mode does not rewrite it. `report` reads the table.
 - A database that cannot be opened or migrated logs a `WARN` and the command
   continues in file mode, so an outage never keeps the agent from starting.
+- `DATABASE_URL` wins over `FINANCE_AGENT_DB_PATH`: with both set the SQLite
+  file is ignored, so a deployment that grew a database never splits its data.
+
+### Legacy files
 
 Without either variable nothing changes: the JSON store and the CSV keep working
-exactly as before. The only external dependency of the binary is
-`github.com/lib/pq`, the PostgreSQL driver; everything else is the Go standard
-library.
+exactly as before. The only external dependencies of the binary are
+`github.com/lib/pq` (PostgreSQL) and `modernc.org/sqlite` (SQLite); both are
+pure Go, so the binary needs no CGO and runs on distroless/static.
 
 The PostgreSQL integration tests start (or reuse) a `podman` container named
 `mantaraya-test-pg` publishing `127.0.0.1:55432` with password `pg`, and create
 one database per test package. When `podman` or the port is unavailable they
-skip with the reason instead of failing.
+skip with the reason instead of failing. The SQLite tests need no container:
+they open a database in the test's temporary directory.
 
 ## Usage
 
@@ -429,8 +475,9 @@ expense totals, report them on their own lines/cards, and mark their rows
 ## Running the web view
 
 `serve` starts a local, read-only HTML page built from the `transactions`
-table when a database is configured (and from `data/transactions.csv`
-otherwise) and, on the same port, the Android notification webhook described in
+table when a database is configured (PostgreSQL or the SQLite file) and from
+`data/transactions.csv` otherwise, and, on the same port, the Android
+notification webhook described in
 the next section. The page shows
 summary cards with the transaction count, the income and expense counts and
 totals per currency, three dashboard sections (below), and a table of every
@@ -809,4 +856,6 @@ missing credentials file are checked in dry-run form.
 The PostgreSQL tests need `podman` and a free port `55432`: `internal/db`,
 `cmd/finance-agent` and `internal/scheduler` reuse one `mantaraya-test-pg`
 container (image `postgres:16-alpine`, password `pg`) and create their own
-database in it. Without podman they skip and say why.
+database in it. Without podman they skip and say why. The SQLite tests need no
+container and no network: they open a database in the test's temporary
+directory.

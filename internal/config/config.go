@@ -28,6 +28,9 @@ const (
 	// injects.
 	envDatabaseURL       = "FINANCE_AGENT_DATABASE_URL"
 	envDatabaseURLLegacy = "DATABASE_URL"
+	// envDBPath is the SQLite file on the persistent volume. It is the third
+	// storage mode, behind the PostgreSQL URL and ahead of the local files.
+	envDBPath = "FINANCE_AGENT_DB_PATH"
 )
 
 // Defaults used when the matching environment variable is unset or empty.
@@ -70,11 +73,17 @@ type Config struct {
 	// dashboard open for local development.
 	DashToken string
 	// DatabaseURL is the PostgreSQL connection string (FINANCE_AGENT_DATABASE_URL,
-	// falling back to DATABASE_URL). Empty keeps the file mode.
+	// falling back to DATABASE_URL). Empty keeps the SQLite or file mode.
 	DatabaseURL string
 	// HasDatabase reports whether DatabaseURL is set, so a command chooses
-	// between the PostgreSQL store and the JSON+CSV file store.
+	// between the PostgreSQL store and the other storage modes.
 	HasDatabase bool
+	// DBPath is the SQLite database file (FINANCE_AGENT_DB_PATH), e.g.
+	// /data/mantaraya.db on the persistent volume. Empty disables SQLite, which
+	// is the default. DatabaseURL wins over it: when both are set the SQLite
+	// path is cleared, so the precedence rule DATABASE_URL > DB_PATH > files
+	// lives in one place.
+	DBPath string
 }
 
 // LoadConfig builds a Config from the environment, applies defaults and
@@ -89,8 +98,14 @@ func LoadConfig() (Config, error) {
 		LLMModel:         envOr(envLLMModel, ""),
 		DashToken:        os.Getenv(envDashToken),
 		DatabaseURL:      databaseURL(),
+		DBPath:           strings.TrimSpace(os.Getenv(envDBPath)),
 	}
 	cfg.HasDatabase = strings.TrimSpace(cfg.DatabaseURL) != ""
+	if cfg.HasDatabase {
+		// DATABASE_URL > FINANCE_AGENT_DB_PATH > files: PostgreSQL is the source
+		// of truth, so the SQLite file is not opened and not written.
+		cfg.DBPath = ""
+	}
 
 	monthsRaw := envOr(envMonths, strconv.Itoa(defaultMonths))
 	months, err := strconv.Atoi(monthsRaw)

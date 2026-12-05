@@ -32,19 +32,19 @@ func openSchedulerDatabase(t *testing.T) *db.Store {
 		t.Skipf("PostgreSQL integration instance unavailable: %v", err)
 	}
 
-	sqlDB, err := db.Open(dsn)
+	sqlDB, err := db.Open(dsn, db.DialectPostgres)
 	if err != nil {
 		t.Fatalf("db.Open() error = %v", err)
 	}
 	t.Cleanup(func() { sqlDB.Close() })
 
-	if err := db.Migrate(context.Background(), sqlDB); err != nil {
+	if err := db.Migrate(context.Background(), sqlDB, db.DialectPostgres); err != nil {
 		t.Fatalf("db.Migrate() error = %v", err)
 	}
 	if _, err := sqlDB.ExecContext(context.Background(), "TRUNCATE messages, transactions"); err != nil {
 		t.Fatalf("truncate the test tables: %v", err)
 	}
-	return db.NewStore(sqlDB)
+	return db.NewStore(sqlDB, db.DialectPostgres)
 }
 
 // datedMessageResponse writes a users.messages.get response whose Date header is

@@ -66,9 +66,9 @@ type Deps struct {
 	// DedupWindow is how far apart two identical movements can be and still
 	// count as duplicates.
 	DedupWindow time.Duration
-	// DB is the PostgreSQL store of a database-mode deployment. Nil reads and
-	// writes the JSON+CSV files inside DataDir, which keeps the file mode
-	// unchanged.
+	// DB is the database store of a database-mode deployment (PostgreSQL or
+	// the SQLite file). Nil reads and writes the JSON+CSV files inside DataDir,
+	// which keeps the file mode unchanged.
 	DB *db.Store
 	// FiltersPath is the optional filters.json path, ./filters.json when empty.
 	FiltersPath string

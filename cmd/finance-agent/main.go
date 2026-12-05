@@ -65,8 +65,10 @@ Commands:
   serve    serve the local HTML view of the classified transactions, the Android
            notification webhook POST /v1/notifications and the event stream
            GET /events on the same port
-           With FINANCE_AGENT_DATABASE_URL or DATABASE_URL set, the page and the
-           webhook read and write PostgreSQL; otherwise they use the local files.
+           With FINANCE_AGENT_DATABASE_URL, DATABASE_URL or FINANCE_AGENT_DB_PATH set,
+           the page and the webhook read and write that database instead of the local
+           files. DATABASE_URL wins over FINANCE_AGENT_DB_PATH; without either one the
+           local files are used.
            (-addr sets the listen address, default $FINANCE_AGENT_WEB_ADDR or :8080)
            The webhook is disabled (503) unless $FINANCE_AGENT_INGEST_TOKEN is set.
            GET /connect offers the Gmail consent flow from the dashboard and
@@ -106,10 +108,17 @@ Environment:
                                    fallback when it is unset. Set either one to make
                                    PostgreSQL the source of truth: messages and
                                    transactions live in the embedded-migration tables and
-                                   transactions.csv is no longer written. Unset keeps the
-                                   legacy messages.json + transactions.csv file mode.
-                                   On the first boot of an empty database the existing
+                                   transactions.csv is no longer written. Unset falls back
+                                   to FINANCE_AGENT_DB_PATH or the legacy files. On the
+                                   first boot of an empty database the existing
                                    data/transactions.csv is imported once.
+  FINANCE_AGENT_DB_PATH            SQLite database file on the persistent volume, e.g.
+                                   /data/mantaraya.db. Set it to make SQLite the source
+                                   of truth of the dashboard, the webhook and the
+                                   scheduler, which keeps that data across a redeploy;
+                                   the parent directory is created and transactions.csv
+                                   is not written. Unset is the default (legacy files).
+                                   DATABASE_URL wins when both are set.
   .env in the current directory is loaded if present; exported env vars win.
 
 Run "finance-agent <command> -h" for command flags.
@@ -209,7 +218,7 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) error {
 	// The configured database replaces the JSON+CSV files as the source of
 	// truth. A database that cannot be opened or migrated only warns: the
 	// command keeps running on the files instead of failing.
-	dbStore := openDatabase(cfg, stderr)
+	dbStore := openDatabase(cfg, stdout, stderr)
 	if dbStore != nil {
 		defer dbStore.Close()
 		importLegacyCSV(dbStore, cfg.DataDir, stdout, stderr)
@@ -233,25 +242,46 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) error {
 	return fmt.Errorf("%s: not implemented yet", name)
 }
 
-// openDatabase opens and migrates the configured PostgreSQL database. A failure
-// is reported as a warning and returns nil, so the command continues on the
-// JSON+CSV file store and a database outage never keeps the agent from
+// openDatabase opens and migrates the configured store: PostgreSQL when a
+// database URL is set, the SQLite file of FINANCE_AGENT_DB_PATH otherwise. A
+// failure is reported as a warning and returns nil, so the command continues on
+// the JSON+CSV file store and a database outage never keeps the agent from
 // starting.
-func openDatabase(cfg config.Config, stderr io.Writer) *db.Store {
-	if !cfg.HasDatabase {
-		return nil
+func openDatabase(cfg config.Config, stdout, stderr io.Writer) *db.Store {
+	switch {
+	case cfg.HasDatabase:
+		return openStore(db.DialectPostgres, cfg.DatabaseURL, stderr)
+	case cfg.DBPath != "":
+		// The file lives on the persistent volume, whose directory may not exist
+		// yet on a first boot.
+		dir := filepath.Dir(filepath.Clean(cfg.DBPath))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			fmt.Fprintf(stderr, "WARN db: create %s: %v; continuing in file mode\n", dir, err)
+			return nil
+		}
+		sqliteStore := openStore(db.DialectSQLite, cfg.DBPath, stderr)
+		if sqliteStore != nil {
+			fmt.Fprintf(stdout, "sqlite persistence at %s\n", cfg.DBPath)
+		}
+		return sqliteStore
 	}
-	sqlDB, err := db.Open(cfg.DatabaseURL)
+	return nil
+}
+
+// openStore opens and migrates one database and wraps it in a Store. A failure
+// warns and returns nil, so the caller keeps the file mode.
+func openStore(dialect, target string, stderr io.Writer) *db.Store {
+	sqlDB, err := db.Open(target, dialect)
 	if err != nil {
 		fmt.Fprintf(stderr, "WARN db: %v; continuing in file mode\n", err)
 		return nil
 	}
-	if err := db.Migrate(context.Background(), sqlDB); err != nil {
+	if err := db.Migrate(context.Background(), sqlDB, dialect); err != nil {
 		fmt.Fprintf(stderr, "WARN db: %v; continuing in file mode\n", err)
 		sqlDB.Close()
 		return nil
 	}
-	return db.NewStore(sqlDB)
+	return db.NewStore(sqlDB, dialect)
 }
 
 // importLegacyCSV imports data/transactions.csv into the database the first

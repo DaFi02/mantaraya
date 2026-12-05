@@ -32,9 +32,10 @@ func setBaseEnv(t *testing.T, dataDir string) {
 	t.Setenv("FINANCE_AGENT_INGEST_TOKEN", "")
 	t.Setenv("FINANCE_AGENT_DASH_TOKEN", "")
 	// The dual-mode commands would otherwise reach for the developer's real
-	// database instead of the file store.
+	// database or a real SQLite file instead of the file store.
 	t.Setenv("FINANCE_AGENT_DATABASE_URL", "")
 	t.Setenv("DATABASE_URL", "")
+	t.Setenv("FINANCE_AGENT_DB_PATH", "")
 }
 
 // chdirFormats makes a temporary working directory holding a copy of the

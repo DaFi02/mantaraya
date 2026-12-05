@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -37,19 +38,19 @@ func openWiringDatabase(t *testing.T) (*db.Store, string) {
 		t.Skipf("PostgreSQL integration instance unavailable: %v", err)
 	}
 
-	sqlDB, err := db.Open(dsn)
+	sqlDB, err := db.Open(dsn, db.DialectPostgres)
 	if err != nil {
 		t.Fatalf("db.Open() error = %v", err)
 	}
 	t.Cleanup(func() { sqlDB.Close() })
 
-	if err := db.Migrate(context.Background(), sqlDB); err != nil {
+	if err := db.Migrate(context.Background(), sqlDB, db.DialectPostgres); err != nil {
 		t.Fatalf("db.Migrate() error = %v", err)
 	}
 	if _, err := sqlDB.ExecContext(context.Background(), "TRUNCATE messages, transactions"); err != nil {
 		t.Fatalf("truncate the test tables: %v", err)
 	}
-	return db.NewStore(sqlDB), dsn
+	return db.NewStore(sqlDB, db.DialectPostgres), dsn
 }
 
 // writeTransactionCSV stores txs as <dataDir>/transactions.csv.
@@ -102,7 +103,7 @@ func TestServePageReadsDatabase(t *testing.T) {
 	}
 
 	var warnings bytes.Buffer
-	pageStore := openDatabase(cfg, &warnings)
+	pageStore := openDatabase(cfg, io.Discard, &warnings)
 	if pageStore == nil {
 		t.Fatalf("openDatabase() = nil, want the configured store (warnings %q)", warnings.String())
 	}
@@ -138,7 +139,7 @@ func TestServeFallsBackToFileModeOnDatabaseOutage(t *testing.T) {
 	}
 
 	var warnings bytes.Buffer
-	if dbStore := openDatabase(cfg, &warnings); dbStore != nil {
+	if dbStore := openDatabase(cfg, io.Discard, &warnings); dbStore != nil {
 		dbStore.Close()
 		t.Fatal("openDatabase() opened a database on a closed port")
 	}

@@ -41,19 +41,19 @@ func openTestStore(t *testing.T) (*db.Store, *sql.DB) {
 		t.Skipf("PostgreSQL integration instance unavailable: %v", testSetupErr)
 	}
 
-	sqlDB, err := db.Open(testDSN)
+	sqlDB, err := db.Open(testDSN, db.DialectPostgres)
 	if err != nil {
 		t.Fatalf("db.Open() error = %v", err)
 	}
 	t.Cleanup(func() { sqlDB.Close() })
 
-	if err := db.Migrate(context.Background(), sqlDB); err != nil {
+	if err := db.Migrate(context.Background(), sqlDB, db.DialectPostgres); err != nil {
 		t.Fatalf("db.Migrate() error = %v", err)
 	}
 	if _, err := sqlDB.ExecContext(context.Background(), "TRUNCATE messages, transactions"); err != nil {
 		t.Fatalf("truncate the test tables: %v", err)
 	}
-	return db.NewStore(sqlDB), sqlDB
+	return db.NewStore(sqlDB, db.DialectPostgres), sqlDB
 }
 
 // TestMigrateIsIdempotent covers the version tracking: a second and third run
@@ -64,7 +64,7 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 
 	for i := 0; i < 2; i++ {
-		if err := db.Migrate(ctx, sqlDB); err != nil {
+		if err := db.Migrate(ctx, sqlDB, db.DialectPostgres); err != nil {
 			t.Fatalf("db.Migrate() rerun %d error = %v, want nil", i+2, err)
 		}
 	}

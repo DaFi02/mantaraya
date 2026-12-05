@@ -83,7 +83,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // loadTransactions returns the transactions of the page: the configured loader
-// (the PostgreSQL store) when one is set, the CSV of the data dir otherwise.
+// (the database store) when one is set, the CSV of the data dir otherwise.
 func (h *handler) loadTransactions(ctx context.Context) ([]agent.Transaction, error) {
 	if h.transactions != nil {
 		return h.transactions(ctx)

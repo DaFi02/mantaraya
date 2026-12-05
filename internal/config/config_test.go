@@ -16,6 +16,7 @@ var envKeys = []string{
 	"FINANCE_AGENT_CRON_MAX_RESULTS",
 	"FINANCE_AGENT_DASH_TOKEN",
 	"FINANCE_AGENT_DATABASE_URL",
+	"FINANCE_AGENT_DB_PATH",
 	"DATABASE_URL",
 }
 
@@ -99,6 +100,57 @@ func TestLoadConfigDatabaseURL(t *testing.T) {
 	if cfg.HasDatabase || cfg.DatabaseURL != "" {
 		t.Fatalf("database settings = (%q, %v), want the file mode when both variables are empty",
 			cfg.DatabaseURL, cfg.HasDatabase)
+	}
+}
+
+// TestLoadConfigDBPath covers the third source of truth and the single
+// precedence rule: DATABASE_URL wins over FINANCE_AGENT_DB_PATH, which wins
+// over the files.
+func TestLoadConfigDBPath(t *testing.T) {
+	clearEnv(t)
+
+	// Neither variable set: the file mode stays the default.
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want nil", err)
+	}
+	if cfg.DBPath != "" {
+		t.Fatalf("DBPath = %q, want empty while %s is unset", cfg.DBPath, "FINANCE_AGENT_DB_PATH")
+	}
+
+	// DB_PATH alone selects the SQLite file.
+	t.Setenv("FINANCE_AGENT_DB_PATH", "/data/mantaraya.db")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want nil", err)
+	}
+	if cfg.DBPath != "/data/mantaraya.db" || cfg.HasDatabase {
+		t.Fatalf("sqlite settings = (%q, database %v), want the sqlite path and no PostgreSQL",
+			cfg.DBPath, cfg.HasDatabase)
+	}
+
+	// DATABASE_URL wins: the sqlite path is ignored, so a deployment that sets
+	// both never keeps writing to a file next to its PostgreSQL.
+	t.Setenv("DATABASE_URL", "postgres://fallback.example/agent?sslmode=disable")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want nil", err)
+	}
+	if !cfg.HasDatabase || cfg.DBPath != "" {
+		t.Fatalf("settings = (database %v, sqlite %q), want DATABASE_URL to win and disable sqlite",
+			cfg.HasDatabase, cfg.DBPath)
+	}
+
+	// The finance-agent specific URL wins over the generic one, either way with
+	// sqlite disabled.
+	t.Setenv("FINANCE_AGENT_DATABASE_URL", "postgres://preferred.example/agent?sslmode=disable")
+	cfg, err = LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v, want nil", err)
+	}
+	if cfg.DatabaseURL != "postgres://preferred.example/agent?sslmode=disable" || cfg.DBPath != "" {
+		t.Fatalf("settings = (%q, sqlite %q), want the preferred PostgreSQL URL and no sqlite path",
+			cfg.DatabaseURL, cfg.DBPath)
 	}
 }
 
