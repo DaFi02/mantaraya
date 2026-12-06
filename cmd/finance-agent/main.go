@@ -62,6 +62,8 @@ Commands:
            (same amount+currency+counterparty inside the dedup window) is
            marked duplicate_of. Both stay out of the net totals.
   report   write the ordered Markdown report from the configured source of truth
+  export   write the transactions of the configured database as CSV (manual dump)
+           (-out writes it to a file instead of stdout)
   serve    serve the local HTML view of the classified transactions, the Android
            notification webhook POST /v1/notifications and the event stream
            GET /events on the same port
@@ -153,7 +155,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usageText)
 		return nil
-	case "auth", "fetch", "analyze", "report", "serve", "senders":
+	case "auth", "fetch", "analyze", "report", "serve", "senders", "export":
 		return runCommand(cmd, args[1:], stdout, stderr)
 	}
 
@@ -190,6 +192,7 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) error {
 	var maxResults int64
 	var limit int
 	var addr string
+	var out string
 	if name == "fetch" {
 		fs.Int64Var(&maxResults, "max-results", 0, "maximum number of new messages to fetch, 0 = no limit")
 	}
@@ -198,6 +201,9 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) error {
 	}
 	if name == "serve" {
 		fs.StringVar(&addr, "addr", defaultWebAddr(), "address to listen on for the web view")
+	}
+	if name == "export" {
+		fs.StringVar(&out, "out", "", "file to write the CSV to (default stdout)")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -232,9 +238,11 @@ func runCommand(name string, args []string, stdout, stderr io.Writer) error {
 	case "analyze":
 		return runAnalyze(cfg, dbStore, limit, stdout)
 	case "senders":
-		return runSenders(cfg, stdout)
+		return runSenders(cfg, dbStore, stdout)
 	case "report":
 		return runReport(cfg, dbStore, stdout)
+	case "export":
+		return runExport(dbStore, out, stdout)
 	case "serve":
 		return runServe(cfg, dbStore, addr, stdout, stderr)
 	}
@@ -342,18 +350,12 @@ func saveMessages(ctx context.Context, st *db.Store, dataDir string, incoming []
 }
 
 // loadMessages returns the messages to analyze: the database rows of the
-// lookback window when a database is configured and non-empty, the JSON store
-// otherwise. The fallback covers both the disabled database and a first boot
-// whose messages were fetched in the file mode.
+// lookback window when a database is configured, the JSON store only otherwise.
+// An empty database is an empty result: falling back to the file would resurrect
+// the messages.json the file mode left behind and analyze them again.
 func loadMessages(ctx context.Context, st *db.Store, dataDir string, since time.Time) ([]store.Message, error) {
 	if st != nil {
-		messages, err := st.ListMessages(ctx, since, 0)
-		if err != nil {
-			return nil, err
-		}
-		if len(messages) > 0 {
-			return messages, nil
-		}
+		return st.ListMessages(ctx, since, 0)
 	}
 	return store.New(dataDir).LoadMessages()
 }
@@ -527,21 +529,34 @@ func dedupWindow() (time.Duration, error) {
 }
 
 // runSenders lists the stored senders with their message count and the filter
-// decision, so the user can choose the substrings of filters.json.
-func runSenders(cfg config.Config, stdout io.Writer) error {
-	messagesPath := filepath.Join(cfg.DataDir, "messages.json")
-	if _, err := os.Stat(messagesPath); errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("senders: no messages in %s: run \"finance-agent fetch\" first", messagesPath)
-	} else if err != nil {
-		return fmt.Errorf("senders: %w", err)
+// decision, so the user can choose the substrings of filters.json. The messages
+// come from the database when one is configured and from the JSON store only in
+// file mode.
+func runSenders(cfg config.Config, dbStore *db.Store, stdout io.Writer) error {
+	if dbStore == nil {
+		messagesPath := filepath.Join(cfg.DataDir, "messages.json")
+		if _, err := os.Stat(messagesPath); errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("senders: no messages in %s: run \"finance-agent fetch\" first", messagesPath)
+		} else if err != nil {
+			return fmt.Errorf("senders: %w", err)
+		}
 	}
 
 	flt, err := filters.Load(filters.DefaultPath)
 	if err != nil {
 		return fmt.Errorf("senders: %w", err)
 	}
-	messages, err := store.New(cfg.DataDir).LoadMessages()
-	if err != nil {
+
+	var messages []store.Message
+	if dbStore != nil {
+		messages, err = dbStore.ListMessages(context.Background(), time.Time{}, 0)
+		if err != nil {
+			return fmt.Errorf("senders: %w", err)
+		}
+		if len(messages) == 0 {
+			return errors.New("senders: no messages in the database: run \"finance-agent fetch\" first")
+		}
+	} else if messages, err = store.New(cfg.DataDir).LoadMessages(); err != nil {
 		return fmt.Errorf("senders: %w", err)
 	}
 
@@ -636,12 +651,11 @@ func runReport(cfg config.Config, dbStore *db.Store, stdout io.Writer) error {
 }
 
 // loadReportTransactions returns the rows of the configured source of truth: the
-// table with a database, the CSV otherwise or when that load fails.
+// table with a database, the CSV only without one. A database that cannot be read
+// reports its error, so a stale transactions.csv never stands in for it.
 func loadReportTransactions(cfg config.Config, dbStore *db.Store) ([]agent.Transaction, error) {
 	if dbStore != nil {
-		if txs, err := dbStore.ListTransactions(context.Background(), db.Filter{}); err == nil {
-			return txs, nil
-		}
+		return dbStore.ListTransactions(context.Background(), db.Filter{})
 	}
 
 	path := filepath.Join(cfg.DataDir, "transactions.csv")
@@ -665,6 +679,34 @@ func defaultWebAddr() string {
 		return addr
 	}
 	return ":8080"
+}
+
+// runExport writes the transactions of the configured database as CSV: the manual
+// dump of the source of truth, which nothing reads back.
+func runExport(dbStore *db.Store, out string, stdout io.Writer) error {
+	if dbStore == nil {
+		return errors.New("export: no database configured (set FINANCE_AGENT_DATABASE_URL or FINANCE_AGENT_DB_PATH)")
+	}
+	txs, err := dbStore.ListTransactions(context.Background(), db.Filter{})
+	if err != nil {
+		return fmt.Errorf("export: %w", err)
+	}
+
+	var buf bytes.Buffer
+	if err := agent.WriteCSV(&buf, txs); err != nil {
+		return fmt.Errorf("export: %w", err)
+	}
+	if out == "" {
+		if _, err := stdout.Write(buf.Bytes()); err != nil {
+			return fmt.Errorf("export: %w", err)
+		}
+		return nil
+	}
+	if err := writeFileAtomic(out, buf.Bytes()); err != nil {
+		return fmt.Errorf("export: %w", err)
+	}
+	fmt.Fprintf(stdout, "wrote %d transactions to %s\n", len(txs), out)
+	return nil
 }
 
 // runServe serves the HTML view of the classified transactions, the Android

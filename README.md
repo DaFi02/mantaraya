@@ -10,10 +10,10 @@ stable CSV row per transaction) and `data/report.md`, an ordered Markdown
 report grouped by month, category and source, with net-expense totals that
 leave internal transfers and duplicates out.
 
-The tool is a small Go CLI with six subcommands: `auth`, `fetch`, `senders`,
-`analyze`, `report` and `serve`. Everything it keeps on disk lives under the
-data directory; nothing is uploaded anywhere except the email text sent to the
-LLM endpoint you configure.
+The tool is a small Go CLI with seven subcommands: `auth`, `fetch`, `senders`,
+`analyze`, `report`, `export` and `serve`. Everything it keeps on disk lives
+under the data directory; nothing is uploaded anywhere except the email text
+sent to the LLM endpoint you configure.
 
 ## Requirements
 
@@ -176,10 +176,16 @@ PostgreSQL connection string and PostgreSQL becomes the source of truth instead:
   ID, so a retry or a repeated notification is idempotent. The webhook also
   checks the stored ID before writing, which keeps the duplicate answer correct
   across a restart.
-- `analyze` and the scheduler read the messages of the lookback window from the
-  database and upsert the transactions there; the page of `serve` lists the
-  transactions table. Both fall back to `messages.json` when no database is
-  configured or it is still empty.
+- `analyze`, `report`, `senders` and the scheduler read only the database in
+  this mode: `analyze` and the scheduler take the messages of the lookback
+  window, `report` reads the transactions table and `senders` aggregates the
+  messages table. `data/messages.json` and `data/transactions.csv` are read only
+  when no database is configured, so an empty database is an empty result and
+  never a reason to analyze or print what the file mode left behind.
+- `FINANCE_AGENT_CRON_MAX_RESULTS` (default 200) bounds how many new messages one
+  scheduler tick fetches. Raise it (`FINANCE_AGENT_CRON_MAX_RESULTS=1200`) when
+  the mailbox already holds a large backlog: an email only reaches the database,
+  and therefore the report, after a tick fetched it.
 - The first time a database boots with no transaction, an existing
   `data/transactions.csv` is imported once and never again. After that the CSV
   is only an export: database mode does not rewrite it. `report` reads the table.
@@ -187,6 +193,24 @@ PostgreSQL connection string and PostgreSQL becomes the source of truth instead:
   continues in file mode, so an outage never keeps the agent from starting.
 - `DATABASE_URL` wins over `FINANCE_AGENT_DB_PATH`: with both set the SQLite
   file is ignored, so a deployment that grew a database never splits its data.
+
+### Manual CSV export
+
+In a database mode the CSV is an export, not a store: `transactions.csv` is
+neither written nor read by `fetch`, `analyze`, `report` or `senders`. Dump the
+source of truth by hand when you want a spreadsheet:
+
+```sh
+finance-agent export > transactions.csv
+finance-agent export -out data/transactions.csv
+```
+
+`export` writes the transactions table with the same columns `agent.WriteCSV`
+always wrote (header `id,email_from,email_subject,email_date,direction,...`,
+RFC 3339 dates, cents as integers, the formula-injection guard on free text).
+Without `-out` the CSV goes to stdout; with it, the file is written atomically
+and the summary line names it. Without a configured database the command stops
+with an error naming the variable to set, because there is nothing to dump.
 
 ### Legacy files
 

@@ -368,19 +368,13 @@ func (s *Scheduler) tick(ctx context.Context) error {
 	return nil
 }
 
-// loadMessages returns the messages to analyze: the rows of the database that
-// are inside the lookback window when one is configured and non-empty, the JSON
-// store otherwise. The fallback covers the disabled database and a first tick
-// whose messages were fetched in the file mode.
+// loadMessages returns the messages to analyze: the rows of the database inside
+// the lookback window when one is configured, the JSON store only otherwise. An
+// empty database is an empty result: falling back to the file would resurrect the
+// messages.json a previous file-mode tick left behind.
 func loadMessages(ctx context.Context, dbStore *db.Store, st *store.Store, since time.Time) ([]store.Message, error) {
 	if dbStore != nil {
-		messages, err := dbStore.ListMessages(ctx, since, 0)
-		if err != nil {
-			return nil, err
-		}
-		if len(messages) > 0 {
-			return messages, nil
-		}
+		return dbStore.ListMessages(ctx, since, 0)
 	}
 	return st.LoadMessages()
 }
