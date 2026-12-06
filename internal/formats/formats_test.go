@@ -124,7 +124,7 @@ func TestLoadShippedRegistry(t *testing.T) {
 	if len(reg.OwnAccountMarkers) == 0 {
 		t.Fatal("OwnAccountMarkers = empty, want the own-account markers of the shipped registry")
 	}
-	wantIDs := []string{"interbank-constancia", "yape-yapeaste", "yape-recibiste", "yape-bcp-yapeo", "yape-bcp-recibido", "card-consumo-consumo"}
+	wantIDs := []string{"interbank-constancia", "yape-yapeaste", "yape-recibiste", "yape-bcp-yapeo", "yape-bcp-recibido", "card-consumo-consumo", "card-monto-colon"}
 	if len(reg.Formats) != len(wantIDs) {
 		t.Fatalf("Registry has %d formats, want %d", len(reg.Formats), len(wantIDs))
 	}
