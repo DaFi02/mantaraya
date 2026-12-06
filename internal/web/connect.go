@@ -240,9 +240,8 @@ refreshes it on its own.</p>
 for example after revoking access in your Google account.</p>
 {{else}}
 <p>finance-agent reads your banking and payment notification emails. It asks
-Google for read-only Gmail access (<code>gmail.readonly</code>) and your account
-address (<code>userinfo.email</code>); it never modifies, sends or deletes
-mail.</p>
+Google for read-only Gmail access (<code>gmail.readonly</code>) only; it never
+modifies, sends or deletes mail.</p>
 <p><a class="button" href="{{.ConsentURL}}">Authorize Gmail</a></p>
 <p>Google only redirects back to a URI that is registered on the OAuth client.
 Add this exact URI under "Authorized redirect URIs" of your OAuth client in the

@@ -32,13 +32,11 @@ import (
 // page shows that exact URI so the user can add it to the OAuth client in the
 // Google Cloud Console.
 
-// ScopeEmail is the second scope of the browser flow: the account address, so
-// the dashboard can show which account is connected.
-const ScopeEmail = "https://www.googleapis.com/auth/userinfo.email"
-
 // ConnectScopes are the scopes the browser connect flow requests: read-only
-// Gmail access, the same scope as the desktop flow, plus the account address.
-var ConnectScopes = []string{Scope, ScopeEmail}
+// Gmail access, the same single scope as the desktop flow. The account address
+// scope (userinfo.email) is deliberately not requested: nothing consumes it,
+// and some logged-in Google sessions reject a multi-scope consent URL.
+var ConnectScopes = []string{Scope}
 
 // ConnectCallbackPath is the path of the redirect URI Google calls back on.
 const ConnectCallbackPath = "/connect/callback"
@@ -98,11 +96,11 @@ func ConnectURL(req *http.Request, credentialsPath string) (string, error) {
 	// scheduler refreshing without asking the user a second time.
 	link := cfg.AuthCodeURL(state, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"))
 
-	// url.Values.Encode writes the scope separator as '+'. The connect page
-	// renders this link in an href, where html/template escapes a '+' to
-	// &#43;, so rewrite the scope as a percent-encoded space that the attribute
-	// escaping leaves untouched. Every other parameter stays as AuthCodeURL
-	// encoded it, state included.
+	// The link goes into an href of the connect page, where html/template
+	// escapes a '+' to &#43;, so re-encode the scope list: url.Values.Encode
+	// writes a separator between scopes as '+', and the percent-encoded space
+	// is what the attribute escaping leaves untouched. Every other parameter
+	// stays as AuthCodeURL encoded it, state included.
 	u, err := url.Parse(link)
 	if err != nil {
 		return "", fmt.Errorf("gmail: parse consent URL: %w", err)

@@ -45,9 +45,8 @@ func stateOf(t *testing.T, link string) string {
 
 // TestConnectURLBuildsGoogleConsent covers the consent URL of the deployed
 // flat credentials file: the client id comes from the file, the redirect URI
-// from the request host, the scopes are the read-only Gmail scope plus the
-// account address, and the state is a 32-byte random value remembered for the
-// callback.
+// from the request host, the only scope is the read-only Gmail scope, and the
+// state is a 32-byte random value remembered for the callback.
 func TestConnectURLBuildsGoogleConsent(t *testing.T) {
 	path := writeCredentials(t, flatCredentialsJSON)
 	req := httptest.NewRequest(http.MethodGet, "https://finanzas.example.com/connect", nil)
@@ -70,7 +69,7 @@ func TestConnectURLBuildsGoogleConsent(t *testing.T) {
 		"response_type": "code",
 		"client_id":     "id",
 		"redirect_uri":  "https://finanzas.example.com/connect/callback",
-		"scope":         Scope + " " + ScopeEmail,
+		"scope":         Scope,
 		"access_type":   "offline",
 		"prompt":        "consent",
 	}
@@ -84,8 +83,8 @@ func TestConnectURLBuildsGoogleConsent(t *testing.T) {
 	}
 
 	// The link goes into an href of the connect page, where html/template
-	// escapes a '+' to &#43;, so the separator of the two scopes must be the
-	// percent-encoded space and never a literal '+'.
+	// escapes a '+' to &#43;, so the scope parameter keeps its percent-encoding
+	// and never carries a literal '+'.
 	rawScope := ""
 	for _, param := range strings.Split(u.RawQuery, "&") {
 		if value, ok := strings.CutPrefix(param, "scope="); ok {
@@ -98,7 +97,7 @@ func TestConnectURLBuildsGoogleConsent(t *testing.T) {
 	if strings.Contains(rawScope, "+") {
 		t.Errorf("raw scope = %q, want no literal '+', which the connect page renders as &#43;", rawScope)
 	}
-	if want := url.QueryEscape(Scope) + "%20" + url.QueryEscape(ScopeEmail); rawScope != want {
+	if want := url.QueryEscape(Scope); rawScope != want {
 		t.Errorf("raw scope = %q, want %q", rawScope, want)
 	}
 
@@ -290,8 +289,8 @@ func TestConnectURLAcceptsGoogleCredentials(t *testing.T) {
 	if got := u.Query().Get("client_id"); got != "desktop-id" {
 		t.Fatalf("client_id = %q, want %q", got, "desktop-id")
 	}
-	if got := u.Query().Get("scope"); got != Scope+" "+ScopeEmail {
-		t.Fatalf("scope = %q, want %q", got, Scope+" "+ScopeEmail)
+	if got := u.Query().Get("scope"); got != Scope {
+		t.Fatalf("scope = %q, want %q", got, Scope)
 	}
 }
 
@@ -447,7 +446,7 @@ func TestPersistWritesPrivateTokenFile(t *testing.T) {
 		TokenType:    "Bearer",
 		RefreshToken: "refresh",
 		Expiry:       expiry,
-	}).WithExtra(map[string]any{"scope": Scope + " " + ScopeEmail})
+	}).WithExtra(map[string]any{"scope": Scope})
 
 	if err := Persist(tok, tokenPath); err != nil {
 		t.Fatalf("Persist() error = %v, want nil", err)
@@ -480,7 +479,7 @@ func TestPersistWritesPrivateTokenFile(t *testing.T) {
 	if !stored.Expiry.Equal(expiry) {
 		t.Fatalf("stored expiry = %v, want %v", stored.Expiry, expiry)
 	}
-	if want := Scope + " " + ScopeEmail; stored.Scope != want {
+	if want := Scope; stored.Scope != want {
 		t.Fatalf("stored scope = %q, want %q", stored.Scope, want)
 	}
 

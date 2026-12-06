@@ -580,10 +580,9 @@ curl -sS -H "Authorization: Bearer $FINANCE_AGENT_INGEST_TOKEN" \
    Add URI**. A **Desktop app** client accepts a redirect URI it did not ship
    with, and a **Web application** client works as well; what matters is that the
    URI matches the printed one exactly.
-3. Press **Authorize Gmail** and approve the consent screen. The app asks for
-   `https://www.googleapis.com/auth/gmail.readonly` (read mail) and
-   `https://www.googleapis.com/auth/userinfo.email` (which account it is). It
-   never modifies, sends or deletes mail.
+3. Press **Authorize Gmail** and approve the consent screen. The app asks only
+   for `https://www.googleapis.com/auth/gmail.readonly` (read mail). It never
+   modifies, sends or deletes mail.
 4. Google redirects back to `/connect/callback`. That browser request carries no
    `Authorization` header, so a protected deployment answers `401` and stores
    nothing: copy the callback URL from the address bar and replay it with the
