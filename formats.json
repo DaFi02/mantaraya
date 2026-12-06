@@ -60,11 +60,36 @@
       "currency_default": "PEN"
     },
     {
-      "id": "card-monto-colon",
-      "comment": "Card purchase via 'Monto:' xxx (no td 'y moneda' which constancias use)",
+      "id": "card-monto-colon-pen",
+      "comment": "Card purchase in soles via 'Monto:' xxx (not the 'y moneda' label constancias use): 'Monto: S/. 24.90' of the Interbank Amex alerts",
       "sender": "interbank|bcp|pichincha|pibank",
       "kind": "expense",
-      "amount": "Monto:\\s*(?:S/\\.?|PEN)\\s*([\\d,]+(?:\\.\\d+)?)"
+      "amount": "Monto:\\s*(?:S/\\.?|PEN)\\s*([\\d,]+(?:\\.\\d+)?)",
+      "currency_default": "PEN"
+    },
+    {
+      "id": "card-monto-colon-usd",
+      "comment": "Same 'Monto:' card receipt in dollars: 'UBER BV USD-USD PERUMonto: $ 15.97' (the Amex card bills in USD, and its amount carries a bare $)",
+      "sender": "interbank|bcp|pichincha|pibank",
+      "kind": "expense",
+      "amount": "Monto:\\s*(?:US\\$|\\$)\\s*([\\d,]+(?:\\.\\d+)?)",
+      "currency_default": "USD"
+    },
+    {
+      "id": "constancia-transferencia",
+      "comment": "Interbank Constancia de transferencia/pago: the amount label is inverted ('Moneda y monto' instead of 'Monto y moneda') and these bodies carry no Destinatario, only 'Cuenta destino'",
+      "sender": "netinterbank",
+      "kind": "expense",
+      "amount": "Moneda y monto\\s*(?:S/\\.?|US\\$|\\$|PEN)\\s*([\\d,]+(?:\\.\\d+)?)",
+      "currency_default": "PEN"
+    },
+    {
+      "id": "transfer-bcp-dolar",
+      "comment": "BCP transfer receipt to other banks in dollars: 'Realizaste una transferencia de $ 68.37 desde tu Clasica' (bare $, no US$ prefix)",
+      "sender": "bcp",
+      "kind": "expense",
+      "amount": "transferencia de\\s*\\$\\s*([\\d,]+(?:\\.\\d+)?)",
+      "currency_default": "USD"
     }
   ]
 }

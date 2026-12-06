@@ -117,14 +117,14 @@ func TestLoadRejectsInvalidEntries(t *testing.T) {
 }
 
 // TestLoadShippedRegistry pins the shipped file: every entry is documented and
-// the seeded formats are exactly the four known ones.
+// the seeded formats are exactly the known ones, in precedence order.
 func TestLoadShippedRegistry(t *testing.T) {
 	reg := shipped(t)
 
 	if len(reg.OwnAccountMarkers) == 0 {
 		t.Fatal("OwnAccountMarkers = empty, want the own-account markers of the shipped registry")
 	}
-	wantIDs := []string{"interbank-constancia", "yape-yapeaste", "yape-recibiste", "yape-bcp-yapeo", "yape-bcp-recibido", "card-consumo-consumo", "card-monto-colon"}
+	wantIDs := []string{"interbank-constancia", "yape-yapeaste", "yape-recibiste", "yape-bcp-yapeo", "yape-bcp-recibido", "card-consumo-consumo", "card-monto-colon-pen", "card-monto-colon-usd", "constancia-transferencia", "transfer-bcp-dolar"}
 	if len(reg.Formats) != len(wantIDs) {
 		t.Fatalf("Registry has %d formats, want %d", len(reg.Formats), len(wantIDs))
 	}
@@ -218,6 +218,102 @@ func TestExtractSeededFormats(t *testing.T) {
 				t.Fatalf("Extract() = %#v, want %#v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestExtractStoreBodies covers the real store bodies the registry gained last:
+// the Amex card receipt whose amount is a bare dollar sign, the Interbank
+// constancia that labels the amount "Moneda y monto" (inverted word order) and
+// the BCP transfer receipt that states the amount as "transferencia de $ X".
+// The bodies are copied verbatim from data/messages.json.
+func TestExtractStoreBodies(t *testing.T) {
+	reg := shipped(t)
+
+	tests := []struct {
+		name string
+		msg  store.Message
+		want ExtractedTx
+	}{
+		{
+			name: "amex card consumption in dollars",
+			msg: message(
+				"Servicio al cliente <servicioalcliente@netinterbank.com.pe>",
+				"UBER BV USD-USD PERUMonto:\r\n                                                                            $ 15.97Fecha:\r\n                                                                            26/11/2026",
+			),
+			want: ExtractedTx{
+				Direction:   KindExpense,
+				AmountCents: 1597,
+				Currency:    "USD",
+				FormatID:    "card-monto-colon-usd",
+				Confidence:  0.98,
+			},
+		},
+		{
+			name: "interbank constancia de transferencia with inverted amount label",
+			msg: message(
+				"Interbank Servicio al Cliente <servicioalcliente@netinterbank.com.pe>",
+				"Moneda y monto\r\n                                            \r\n                                        \r\n                                        \r\n                                            \r\n                                                S/\r\n                                                100.00\r\n",
+			),
+			want: ExtractedTx{
+				Direction:   KindExpense,
+				AmountCents: 10000,
+				Currency:    "PEN",
+				FormatID:    "constancia-transferencia",
+				Confidence:  0.98,
+			},
+		},
+		{
+			name: "bcp dollar transfer receipt",
+			msg: message(
+				"BCP Notificaciones <notificaciones@notificacionesbcp.com.pe>",
+				" Hola Diego Paolo,\r\n     Realizaste una transferencia de $ 68.37 desde tu Clasica.\r\n     A continuación, te enviamos los datos de tu operación.\r\n",
+			),
+			want: ExtractedTx{
+				Direction:   KindExpense,
+				AmountCents: 6837,
+				Currency:    "USD",
+				FormatID:    "transfer-bcp-dolar",
+				Confidence:  0.98,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := Extract(tt.msg, reg)
+			if !ok {
+				t.Fatalf("Extract() matched = false for body %q, want true", tt.msg.BodyText)
+			}
+			if got != tt.want {
+				t.Fatalf("Extract() = %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestExtractCardMontoPEN pins the preserved sol behavior of the card receipt
+// the dollar entry split off from: "Monto: S/. X" from a Peruvian card stays a
+// PEN expense, now under its own id.
+func TestExtractCardMontoPEN(t *testing.T) {
+	reg := shipped(t)
+	msg := message(
+		"Servicio al cliente <servicioalcliente@netinterbank.com.pe>",
+		"UBER BV PERUMonto:\r\n                                                                            S/. 24.90Fecha:\r\n                                                                            26/11/2026",
+	)
+
+	got, ok := Extract(msg, reg)
+	if !ok {
+		t.Fatal("Extract() matched = false, want true")
+	}
+	want := ExtractedTx{
+		Direction:   KindExpense,
+		AmountCents: 2490,
+		Currency:    "PEN",
+		FormatID:    "card-monto-colon-pen",
+		Confidence:  0.98,
+	}
+	if got != want {
+		t.Fatalf("Extract() = %#v, want %#v", got, want)
 	}
 }
 

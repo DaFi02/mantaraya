@@ -454,7 +454,17 @@ Every pattern is a Go regular expression matched case-insensitively:
 | `amount` | Pattern whose **first capture group** is the amount. Commas are thousands separators (`S/ 1,234.56`), `S/`, `S/.`, `PEN` means PEN, and `US$`/`USD` means USD. Required. |
 | `counterparty` | Optional pattern whose first capture group is the other party. When present it must match too. |
 | `direction` | Optional body pattern that must also match, e.g. `Destino\s+Plin`, to tell one destination from another. |
-| `currency_default` | Currency used when the amount carries no symbol. Default `PEN`. |
+| `currency_default` | Currency used when the amount carries no currency the engine recognizes. A bare `$` is not a currency marker, so the dollar entries of the registry declare `USD` here. Default `PEN`. |
+
+The registry ships ten entries: the Yape/Plin notifications (`yape-yapeaste`,
+`yape-recibiste`, `yape-bcp-yapeo`, `yape-bcp-recibido`), the Interbank
+constancias (`interbank-constancia` for the `Destino Plin` ones and
+`constancia-transferencia` for the transfer receipts, whose amount label is
+inverted - `Moneda y monto` instead of `Monto y moneda` - and which carry no
+`Destinatario`), the card purchase alerts (`card-consumo-consumo` plus the
+`card-monto-colon-pen` / `card-monto-colon-usd` pair that reads the `Monto:`
+line of the Interbank Amex receipts in soles and in dollars) and the BCP dollar
+transfer (`transfer-bcp-dolar`, `transferencia de $ 68.37`).
 
 The entries are tried in file order and the **first match wins**. A match
 produces the transaction directly: `direction` comes from `kind`, the amount
