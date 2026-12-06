@@ -1,12 +1,16 @@
 {
-  "own_account_markers": ["cuenta simple propia", "propio", "mi numero"],
+  "own_account_markers": [
+    "cuenta simple propia",
+    "propio",
+    "mi numero"
+  ],
   "formats": [
     {
       "id": "interbank-constancia",
       "comment": "Interbank Constancia de Pago/transferencia Plin: Monto y moneda, Destinatario y Destino in the body",
       "sender": "netinterbank",
       "kind": "expense",
-      "amount": "Monto y moneda\\s*(?:S/\\.?|PEN|US\\$)\\s*([\\d,]+(?:\\.\\d+)?)",
+      "amount": "(?:Monto y moneda|monto de)\\s*(?:S/\\.?|US\\$|USD)\\s*([\\d,]+(?:\\.\\d+)?)",
       "counterparty": "Destinatario\\s+([A-ZÁÉÍÓÚÑa-z ]{3,})",
       "direction": "Destino\\s+Plin",
       "currency_default": "PEN"
@@ -48,12 +52,19 @@
       "currency_default": "PEN"
     },
     {
-      "id": "card-consumo",
+      "id": "card-consumo-consumo",
       "comment": "Card purchase alerts of Interbank, BCP, Pichincha and Pibank: 'consumo ... S/ 24.90'",
       "sender": "interbank|bcp|pichincha|pibank",
       "kind": "expense",
-      "amount": "(?:Monto|consumo)[^\\n]{0,40}?(?:S/\\.?|PEN)\\s*([\\d,]+(?:\\.\\d+)?)",
+      "amount": "consumo[\\s\\S]{0,80}?S/\\.?\\s*([\\d,]+(?:\\.\\d+)?)",
       "currency_default": "PEN"
+    },
+    {
+      "id": "card-monto-colon",
+      "comment": "Card purchase via 'Monto:' xxx (no td 'y moneda' which constancias use)",
+      "sender": "interbank|bcp|pichincha|pibank",
+      "kind": "expense",
+      "amount": "Monto:\\\\s*(?:S/\\\\.?|PEN)\\\\s*([\\\\d,]+(?:\\\\.\\\\d+)?)"
     }
   ]
 }

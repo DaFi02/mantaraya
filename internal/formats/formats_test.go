@@ -124,7 +124,7 @@ func TestLoadShippedRegistry(t *testing.T) {
 	if len(reg.OwnAccountMarkers) == 0 {
 		t.Fatal("OwnAccountMarkers = empty, want the own-account markers of the shipped registry")
 	}
-	wantIDs := []string{"interbank-constancia", "yape-yapeaste", "yape-recibiste", "yape-bcp-yapeo", "yape-bcp-recibido", "card-consumo"}
+	wantIDs := []string{"interbank-constancia", "yape-yapeaste", "yape-recibiste", "yape-bcp-yapeo", "yape-bcp-recibido", "card-consumo-consumo"}
 	if len(reg.Formats) != len(wantIDs) {
 		t.Fatalf("Registry has %d formats, want %d", len(reg.Formats), len(wantIDs))
 	}
@@ -202,7 +202,7 @@ func TestExtractSeededFormats(t *testing.T) {
 				Direction:   KindExpense,
 				AmountCents: 6950,
 				Currency:    "PEN",
-				FormatID:    "card-consumo",
+				FormatID:    "card-consumo-consumo",
 				Confidence:  0.98,
 			},
 		},
@@ -325,7 +325,7 @@ func TestExtractRequiresDirectionMarker(t *testing.T) {
 	reg := shipped(t)
 	msg := message(
 		"servicioalcliente@netinterbank.com.pe",
-		"Destinatario\nJUAN PEREZ\nDestino\nYape\nMonto y moneda\nS/ 50.00",
+		"Destinatario\nJUAN PEREZ\nDestino\nYape\nCódigo\n123\nMonto y moneda\nS/ 50.00",
 	)
 
 	if got, ok := Extract(msg, reg); ok {
