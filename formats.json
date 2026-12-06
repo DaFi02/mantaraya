@@ -64,7 +64,7 @@
       "comment": "Card purchase via 'Monto:' xxx (no td 'y moneda' which constancias use)",
       "sender": "interbank|bcp|pichincha|pibank",
       "kind": "expense",
-      "amount": "Monto:\\\\s*(?:S/\\\\.?|PEN)\\\\s*([\\\\d,]+(?:\\\\.\\\\d+)?)"
+      "amount": "Monto:\\s*(?:S/\\.?|PEN)\\s*([\\d,]+(?:\\.\\d+)?)"
     }
   ]
 }
